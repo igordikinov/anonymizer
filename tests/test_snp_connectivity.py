@@ -256,14 +256,13 @@ def test_declared_numeric_resource_is_not_silently_cast_to_profile_text(tmp_path
     assert report["error_code"] == "CONTRACT_CONFLICT"
 
 
-def test_modified_profile_with_same_id_does_not_get_hidden_text_inference(tmp_path):
+def test_modified_profile_uses_shared_code_names_without_hidden_hints(tmp_path):
     source = write_dataset(tmp_path / "source", kind="mixed")
     profile = load_profile("builtin:snp-v1")
     profile["version"] = "2"
-    output = tmp_path / "out"
-    with pytest.raises(AnonymizerError):
-        run(options(tmp_path, source, connectivity_profile=profile))
-    assert not output.exists() and not (tmp_path / "private.snpanon").exists()
+    assert not input_text_hints(profile)
+    report = run(options(tmp_path, source, connectivity_profile=profile))
+    assert report["dataset_published"]
 
 
 def test_project_from_optimizer_profile_is_rejected_without_modification(tmp_path):

@@ -194,7 +194,10 @@ class IntegrityVerifier:
                         source_changed |= (before == "") != (after == "")
                     must_preserve = field["type"] in {"DATE", "DATE_TIME", "TIME", "BOOLEAN"} or column in {"datasetid", "period"}
                     if field["type"] in {"NUMBER", "INTEGER"} and not assigned:
-                        if column.casefold() in CODE_GROUPS:
+                        order_number = (column == "ord_num" and not self.store.bypass_model
+                                        and name[1] in {"orders_p", "orders_h"}
+                                        and self.store.root(*name, column)[1:] == ("orders_h", "ord_num"))
+                        if column.casefold() in CODE_GROUPS or order_number:
                             if before is not None and after is not None:
                                 source_changed |= canonical.numeric(before) == canonical.numeric(after)
                         else:

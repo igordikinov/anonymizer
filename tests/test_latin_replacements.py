@@ -105,7 +105,7 @@ def test_generic_unicode_sources_keep_column_prefixes_and_system_policy(tmp_path
     report = run(Options(folder, output, tmp_path / "private.snpanon", bypass_model=True))
     row, = exported_rows(output)["optimizer_production"]
     assert [row[column] for column in columns[:4]] == [
-        "item_000001", "res_000001", "location_000001", "prodsource_000001"]
+        "item_000001", "res_000001", "loc_000001", "prodsource_000001"]
     assert row["quantity"] == "42.125" and row["day"] == "2026-10-29" and row["active"] == "true"
     assert row["sys_id"] == "" and row["update_date_time"] == "Сырое время"
     assert row["change_author"] == "snp" and not report["relationships_checked"]

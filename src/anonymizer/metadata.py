@@ -7,19 +7,36 @@ from importlib.resources import files
 from .errors import AnonymizerError
 
 SYSTEM = {"sys_id", "change_author", "update_date_time"}
-CODE_GROUPS = {
-    "item": "item", "comp": "item", "product": "item",
-    "dmdstream": "dmdstream", "client": "dmdstream",
-    "prodsource": "prodsource", "bomnum": "prodsource",
-    "res": "res", "resource": "res",
-    "loc": "loc", "locfr": "loc", "locto": "loc", "loc_from": "loc", "loc_to": "loc",
-    "mot": "mot", "transport_type": "mot",
+CODE_COLUMNS = {
+    "item": ("item", "comp", "product", "component", "demand_product", "plord_comp",
+             "purchase_req_item", "reservation_item", "subitem"),
+    "dmdstream": ("dmdstream", "client"),
+    "prodsource": ("prodsource", "bomnum"),
+    "prodver": ("prodver",),
+    "res": ("res", "resource"),
+    "loc": ("loc", "locfr", "locto", "loc_from", "loc_to", "location", "supplier", "cust",
+            "demand_location", "homeplant", "manufloc", "storage_location", "storloc",
+            "storlocfr", "storloctf", "storlocto", "vendorloc"),
+    "mot": ("mot", "transport_type", "default_mot"),
+    "uom": ("uom", "baseuom", "unit", "buom", "capuom", "durationuom", "fixcapacityrequom",
+            "fixcompconsuom", "handlinguom", "ord_comp_buom", "ord_comp_unit",
+            "outputuom", "planning_uom", "purchlotsizeuom", "resload_uom", "tlanemotlotsizeuom",
+            "tlaneprodlotsizeuom", "tlaneprodmotuom", "transpcostuom", "varcapacityrequom",
+            "varcompconsuom", "volume_uom", "weight_uom"),
+    "calid": ("calid", "arrivecal", "calid_resequipnum", "calld_consumption_config_id",
+              "calld_proration_config_id", "consumption_config_id", "proration_config_id",
+              "prodcal", "rescal", "shipcal", "tlanecal", "tlanemotcal"),
+    "resgroup": ("resgroup", "inb_hgroup", "inout_hgroup", "out_hgroup", "storagegroup", "trgroup"),
+    "demandtype": ("demandtype",),
 }
+CODE_GROUPS = {col: group for group, columns in CODE_COLUMNS.items() for col in columns}
 CODE_ROOTS = {"item": ("item", "item"), "loc": ("loc", "loc"), "mot": ("mot", "mot"),
               "dmdstream": ("demand_stream", "dmdstream"),
-              "prodsource": ("prodsource_sp", "prodsource"), "res": ("res", "res")}
-ALIASES = {**{col: CODE_ROOTS[group] for col, group in CODE_GROUPS.items()},
-           "manufloc": ("loc", "loc"), "vendorloc": ("loc", "loc"), "storloc": ("loc", "loc")}
+              "prodsource": ("prodsource_sp", "prodsource"), "res": ("res", "res"),
+              "prodver": ("production_version", "prodver"),
+              "uom": ("uom", "uom"), "calid": ("sp_calendar_rules", "calid"),
+              "resgroup": ("sp_resgroups", "resgroup"), "demandtype": ("sp_demandtype", "demandtype")}
+ALIASES = {col: CODE_ROOTS[group] for col, group in CODE_GROUPS.items()}
 
 
 def system_field(field):
@@ -92,10 +109,28 @@ class Model:
         content = path.read_text(encoding="utf-8") if path else files("anonymizer").joinpath("resources/model.json").read_text(encoding="utf-8")
         self.data = json.loads(content)
         self.tables = self.data["tables"].copy()
+        # These measures have spurious links to code dictionaries in the snapshot.
+        for table, column, wrong in (("orders_p", "ord_comp_qnty", "uom"),
+                                     ("plords_o", "duration", "uom"),
+                                     ("sp_heuristic_in_demand", "mrsl", "loc"),
+                                     ("sp_heuristic_in_stock", "tsl", "loc"),
+                                     ("sp_heuristic_in_stock", "initialstock", "item")):
+            if path is not None or table not in self.tables:
+                continue
+            entry = self.tables[table]
+            fields = []
+            for f in entry["fields"]:
+                if f["name"] == column and f.get("fk") == {"table": wrong, "field": wrong}:
+                    f = dict(f, fk=None, keys=[k for k in f["keys"] if k != "FK"])
+                    if column == "ord_comp_qnty":
+                        f.update(type="NUMBER", size=None)
+                fields.append(f)
+            self.tables[table] = dict(entry, fields=fields)
         # Correct only known misdirected snapshot references, never input DDL.
         for table, column, wrong in (("adjusted_distr_receipts", "mot", "uom"),
                                      ("capacity_view_sp", "res", "loc"),
-                                     ("sp_heuristic_marking", "product", "mot")):
+                                     ("sp_heuristic_marking", "product", "mot"),
+                                     ("sp_heuristic_in_demand", "location", "item")):
             if path is not None or table not in self.tables:
                 continue
             target, key = ALIASES[column]

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 from contextlib import closing
 from dataclasses import dataclass
@@ -29,6 +31,25 @@ from .store import Store
 from .validation import Validator, validate_value
 from .zip_input import extract_dataset
 from .generic_input import InputLimitError
+
+
+def _file_error(error, stage):
+    """Translate only error codes, never paths, SQL or values from exceptions."""
+    code = getattr(error, "sqlite_errorcode", 0) & 255
+    if (code == sqlite3.SQLITE_FULL or getattr(error, "errno", None) == errno.ENOSPC
+            or getattr(error, "winerror", None) in {39, 112}):
+        if stage == "import":
+            return ("При чтении данных закончилось место для временных файлов. "
+                    "Освободите место на диске временной папки Windows и повторите обработку.")
+        return ("Недостаточно места для записи. Проверьте свободное место на дисках "
+                "временной папки Windows, локального проекта и результата.")
+    if code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+        return "Локальная база занята. Закройте другие сеансы с этим проектом и повторите обработку."
+    if isinstance(error, sqlite3.Error):
+        return (f"Ошибка локальной базы SQLite (код {code}, этап {stage}). "
+                "Проверьте доступ к проекту и временной папке Windows.")
+    return (f"Не удалось обработать файлы ({type(error).__name__}). "
+            "Проверьте формат, свободное место и доступ к папкам.")
 
 
 @dataclass
@@ -101,8 +122,13 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
     contract, integrity, profile, integrity_result = None, None, None, None
     success, published, retain_output = False, False, False
     mapping_temp = None
-    output.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".snp-anon-", dir=output.parent))
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".snp-anon-", dir=output.parent))
+    except OSError as error:
+        message = _file_error(error, "publish")
+        log.add("error", "publish", "error", "", message)
+        raise AnonymizerError(message) from None
 
     def check():
         if cancel and cancel.is_set():
@@ -424,17 +450,17 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
         if stage["current"] == "verify_exports" or (options.connectivity_profile and stage["current"] in {"transform", "validate", "mapping", "publish"}):
             refuse_integrity("CHECK_INCOMPLETE", integrity_result)
         raise
-    except (OSError, ValueError, json.JSONDecodeError) as error:
-        # Do not echo raw exception messages: they may contain input content/paths.
-        log.add("error", stage["current"], "error", "", f"Не удалось обработать файлы ({type(error).__name__}). "
-                "Проверьте формат, свободное место и доступ к папкам.")
+    except (OSError, ValueError, sqlite3.Error) as error:
+        message = _file_error(error, stage["current"])
+        log.add("error", stage["current"], "error", "", message)
         if stage["current"] == "verify_exports" or (options.connectivity_profile and stage["current"] in {"connectivity", "transform", "validate", "mapping", "publish"}):
-            refuse_integrity("CHECK_INCOMPLETE", integrity_result)
-        raise AnonymizerError(f"Не удалось обработать файлы ({type(error).__name__}). Проверьте формат, свободное место и доступ к папкам.") from None
+            refuse_integrity("CHECK_INCOMPLETE", integrity_result, error_message=message)
+        raise AnonymizerError(message) from None
     except Exception as error:
         # Внутренняя ошибка: в журнал идёт только тип исключения, значение не пишется.
-        log.add("error", stage["current"], "error", "", f"Внутренняя ошибка обработки ({type(error).__name__}).")
-        raise
+        message = f"Внутренняя ошибка обработки ({type(error).__name__}, этап {stage['current']})."
+        log.add("error", stage["current"], "error", "", message)
+        raise AnonymizerError(message) from None
     finally:
         if exporter:
             exporter.close(False)

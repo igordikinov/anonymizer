@@ -1,5 +1,7 @@
 """Run journal: all checks and errors, CSV export on demand. Synthetic data only."""
 import csv
+import errno
+import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +22,41 @@ SOURCE = """
 def read_rows(path):
     with open(path, encoding="utf-8-sig", newline="") as stream:
         return list(csv.reader(stream, delimiter=";"))
+
+
+@pytest.mark.parametrize("failure", ["sqlite", "filesystem", "unexpected"])
+def test_safe_import_diagnostics(tmp_path, monkeypatch, failure):
+    from anonymizer import pipeline
+    source = tmp_path / "input"
+    source.mkdir()
+    def fail_import(path, store, *args, **kwargs):
+        if failure == "sqlite":
+            # Trigger SQLITE_FULL in a bounded scratch database, without filling the disk.
+            store.db.execute("PRAGMA max_page_count=4")
+            store.db.execute("INSERT INTO rows(tid,body) VALUES(1,zeroblob(131072))")
+        if failure == "filesystem":
+            raise OSError(errno.ENOSPC, "SECRET_PATH")
+        raise RuntimeError("SECRET_VALUE")
+    monkeypatch.setattr(pipeline, "parse_tabular", fail_import)
+    log = RunLog()
+    options = Options(source, tmp_path / "out", tmp_path / "test.snpanon", log=log, bypass_model=True)
+    with pytest.raises(AnonymizerError) as caught:
+        run(options)
+    message = str(caught.value)
+    assert message == log.entries[-1][-1] and "SECRET" not in message
+    assert ("RuntimeError, этап import" if failure == "unexpected" else "место для временных") in message
+    assert not options.output.exists() and not options.project.exists()
+
+
+def test_csv_syntax_error_has_line_without_values(tmp_path):
+    source = tmp_path / "input"
+    source.mkdir()
+    (source / "units.csv").write_text('unit;qty\n"SECRET"oops;1\n', encoding="utf-8")
+    log = RunLog()
+    with pytest.raises(AnonymizerError, match="CSV units, строка 2"):
+        run(Options(source, tmp_path / "out", tmp_path / "test.snpanon", log=log,
+                    delimiter=";", bypass_model=True))
+    assert "SECRET" not in str(log.entries)
 
 
 def test_success_run_logs_checks_and_export(tmp_path):

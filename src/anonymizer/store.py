@@ -10,6 +10,7 @@ from .metadata import SYSTEM, physical_type, sql_type, system_field
 
 MAX_INPUT_METADATA = 16 * 1024**2
 EXCLUDED_SUFFIXES = ("_config", "_alias", "_status")
+EXCLUDED_TABLES = frozenset({"settings_sp", "b_key_figures_sp", "key_figures_sp"})
 
 
 class Store:
@@ -42,11 +43,17 @@ class Store:
 
     def exclude_by_name(self, name):
         """Record one bounded diagnostic per table, before reading its data."""
-        if not name[1].casefold().endswith(EXCLUDED_SUFFIXES):
+        table = name[1].casefold()
+        if table in EXCLUDED_TABLES:
+            reason = "Таблица исключена по точному имени."
+        elif table.startswith("sp_tt_"):
+            reason = "Таблица исключена по префиксу sp_tt_."
+        elif table.endswith(EXCLUDED_SUFFIXES):
+            suffix = table[table.rfind("_"):]
+            reason = f"Таблица исключена по окончанию имени {suffix}."
+        else:
             return False
         if name not in self.excluded_tables:
-            suffix = name[1][name[1].rfind("_"):].casefold()
-            reason = f"Таблица исключена по окончанию имени {suffix}."
             self._reserve_input_drop(name, reason)
             self._dropped_names.add(name)
             self.excluded_tables[name] = reason

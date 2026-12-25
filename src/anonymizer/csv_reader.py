@@ -88,6 +88,15 @@ def parse_csv(path, store, check=lambda: None, encoding="utf-8-sig", delimiter=N
         progress(done)
 
 
+def _checked_rows(reader, table):
+    try:
+        yield from reader
+    except csv.Error:
+        raise AnonymizerError(
+            f"CSV {table}, строка {reader.line_num}: ошибка чтения записи. "
+            "Проверьте кавычки, разделитель и размер полей.") from None
+
+
 def _read_csv_file(store, check, entry, file, encoding, delimiter, manifest, path):
     with file.open(encoding=encoding, newline="") as stream:
         sample = stream.read(8192)
@@ -100,7 +109,8 @@ def _read_csv_file(store, check, entry, file, encoding, delimiter, manifest, pat
                 raise AnonymizerError(f"CSV {entry['table']}: не удалось определить разделитель; выберите его вручную.")
         bounded = _BoundedRecordLines(stream, check, entry["table"]) if store.bypass_model else None
         reader = csv.reader(bounded if bounded is not None else stream, delimiter=sep, strict=True)
-        header = next(reader, None)
+        rows = _checked_rows(reader, entry["table"])
+        header = next(rows, None)
         if bounded is not None:
             bounded.reset()
         if not header:
@@ -143,7 +153,7 @@ def _read_csv_file(store, check, entry, file, encoding, delimiter, manifest, pat
         numeric_indexes = [(i, numeric_columns[col]) for i, col in enumerate(full_header) if col in numeric_columns]
         null_columns = nullable_numbers | set(marked_empty_null)
         empty_as_null = {i for i, col in enumerate(full_header) if col in null_columns}
-        for row in reader:
+        for row in rows:
             if bounded is not None:
                 bounded.reset()
             check()

@@ -150,7 +150,7 @@ def test_generic_transform_changes_all_text_but_preserves_numbers_and_dates(tmp_
             assert result[7] is None
             assert {domain for domain, _, _ in project.iter_mapping()} == {
                 "generic:public:item.item", "generic:public:loc.loc",
-                "generic:public:sku.uom", "generic:public:sku.abc", "generic:public:sku.activeflag"}
+                "generic:public:uom.uom", "generic:public:sku.abc", "generic:public:sku.activeflag"}
         finally:
             project.finish(True)
 

@@ -35,7 +35,8 @@ def make_source(tmp_path, kind, rows, table="custom", date_style=False):
 
 @pytest.mark.parametrize("column", ["comp", "item", "loc", "locfr", "locto", "COMP", "Item", "Loc", "LOCFR", "LocTo",
                                     "mot", "MOT", "Transport_Type", "LOC_FROM", "loc_to",
-                                    "Product", "CLIENT", "dmdstream", "prodsource", "BOMNUM", "RES", "Resource"])
+                                    "Product", "CLIENT", "dmdstream", "prodsource", "BOMNUM", "RES", "Resource",
+                                    "prodver", "PRODVER"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_code_type_is_text_for_numeric_and_symbolic_values_in_any_order(column, reverse):
     state = InputInference("custom", [column])
@@ -156,24 +157,87 @@ def exported_codes(output):
     return tables
 
 
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
+def test_optimizer_production_versions_share_codes(tmp_path, kind, profile):
+    source = make_source(tmp_path, "csv", [["prodver"], ["001"], [1], ["SYN_V"]], "production_version")
+    make_source(tmp_path, kind, [["prodver", "bomnum", "quantity"],
+                                 [1, 1, 7], ["SYN_V", "SYN_V", 8], ["001", "001", 9]], "optimizer_production")
+    make_source(tmp_path, "csv", [["PRODVER"], [1]], "orders_h")
+    output = tmp_path / "out"
+    run(Options(source, output, tmp_path / "versions.snpanon", delimiter=";", bypass_model=True,
+                connectivity_profile=profile))
+    tables = exported_codes(output)
+    a, b, c = [row["prodver"] for row in tables["production_version"]]
+    assert len({a, b, c}) == 3 and not {a, b, c}.intersection({"001", "1", "SYN_V"})
+    assert tables["orders_h"][0]["PRODVER"] == b
+    production = tables["optimizer_production"]
+    assert [row["prodver"] for row in production] == [b, c, a]
+    assert all(row["prodver"] != row["bomnum"] for row in production)
+    assert [row["quantity"] for row in production] == ["7", "8", "9"]
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
+def test_units_share_codes_and_component_quantity_is_preserved(tmp_path, kind, profile):
+    source = make_source(tmp_path, "csv", [["uom"], ["001"], [1], ["BOX"]], "uom")
+    make_source(tmp_path, kind, [["baseuom"], ["BOX"], ["001"], [1]], "item")
+    make_source(tmp_path, kind, [["unit", "ord_comp_unit", "ord_comp_qnty"],
+                                 [1, "001", 1], ["BOX", 1, 21], ["001", "BOX", 3]], "orders_p")
+    output = tmp_path / "out"
+    run(Options(source, output, tmp_path / "units.snpanon", delimiter=";", bypass_model=True,
+                connectivity_profile=profile))
+    tables = exported_codes(output)
+    a, b, c = [row["uom"] for row in tables["uom"]]
+    assert len({a, b, c}) == 3 and not {a, b, c}.intersection({"001", "1", "BOX"})
+    assert [row["baseuom"] for row in tables["item"]] == [c, a, b]
+    assert [row["unit"] for row in tables["orders_p"]] == [b, c, a]
+    assert [row["ord_comp_unit"] for row in tables["orders_p"]] == [a, b, c]
+    assert [row["ord_comp_qnty"] for row in tables["orders_p"]] == ["1", "21", "3"]
+
+
+def test_snapshot_component_quantity_is_independent_of_units():
+    model = Model()
+    field = model.field("orders_p", "ord_comp_qnty")
+    assert field["type"] == "NUMBER" and not field["fk"] and "FK" not in field["keys"]
+    assert model.root("orders_p", "ord_comp_qnty") == ("orders_p", "ord_comp_qnty")
+    for column in ("ord_comp_unit", "ord_comp_buom", "unit", "baseuom"):
+        assert model.root("orders_p", column) == ("uom", "uom")
+    for table, column in (("plords_o", "duration"), ("sp_heuristic_in_demand", "mrsl"),
+                          ("sp_heuristic_in_stock", "tsl"), ("sp_heuristic_in_stock", "initialstock")):
+        assert model.root(table, column) == (table, column)
+
+
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
+def test_order_number_and_quantity_with_reference_model(tmp_path, profile):
+    source = make_source(tmp_path, "csv", [["sys_id", "ord_num", "ord_comp_qnty", "ord_comp_unit"],
+                                           [1, 983410, "12.750", "SYN"]], "orders_p")
+    output = tmp_path / "out"
+    run(Options(source, output, tmp_path / "order.snpanon", delimiter=";", connectivity_profile=profile))
+    row, = exported_codes(output)["orders_p"]
+    assert row["ord_num"] != "983410"
+    assert row["ord_comp_qnty"] == "12.750"
+    assert row["ord_comp_unit"] != "SYN"
+
+
 @pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
 def test_transport_codes_across_snp_and_optimizer(tmp_path, profile):
     source = make_source(tmp_path, "csv", [["mot"], ["001"], ["AIR"], [1001]], "mot")
-    make_source(tmp_path, "csv", [["loc"], ["001"], [1001]], "loc")
+    make_source(tmp_path, "csv", [["loc"], ["001"], [1001], ["SYN_DC"]], "loc")
     make_source(tmp_path, "csv", [["mot", "locfr", "locto", "quantity"],
                                   ["AIR", "001", 1001, 21], [1001, 1001, "001", 22]], "adjusted_distr_plan")
     make_source(tmp_path, "xlsx", [["transport_type", "loc_from", "loc_to", "cost"],
                                    [1001, 1001, "001", 22], ["AIR", "001", 1001, 21]], "optimizer_transportation")
     make_source(tmp_path, "csv", [["MOT", "Transport_Type"], [1001, "001"]], "other")
-    if profile == "builtin:optimizer-v2":
-        make_source(tmp_path, "csv", [["supplier", "location"], [1001, 1001]], "optimizer_procurement")
+    make_source(tmp_path, "csv", [["supplier", "location"], [1001, 1001],
+                                  ["SYN_DC", "SYN_DC"], ["001", "001"]], "optimizer_procurement")
     for i in range(2):
         output = tmp_path / f"out{i}"
         run(Options(source, output, tmp_path / "shared.snpanon", delimiter=";", bypass_model=True,
                     connectivity_profile=profile))
         tables = exported_codes(output)
         mot_a, mot_b, mot_c = [row["mot"] for row in tables["mot"]]
-        loc_a, loc_b = [row["loc"] for row in tables["loc"]]
+        loc_a, loc_b, loc_c = [row["loc"] for row in tables["loc"]]
         assert len({mot_a, mot_b, mot_c, loc_a, loc_b}) == 5
         assert not {mot_a, mot_b, mot_c, loc_a, loc_b}.intersection({"001", "AIR", "1001"})
         a, b = tables["adjusted_distr_plan"]
@@ -184,9 +248,9 @@ def test_transport_codes_across_snp_and_optimizer(tmp_path, profile):
         assert a["locfr"] == b["locto"] == c["loc_to"] == d["loc_from"] == loc_a
         assert a["locto"] == b["locfr"] == c["loc_from"] == d["loc_to"] == loc_b
         assert a["quantity"] == d["cost"] == "21"
-        if profile == "builtin:optimizer-v2":
-            row = tables["optimizer_procurement"][0]
-            assert row["location"] == row["supplier"] == loc_b
+        procurement = tables["optimizer_procurement"]
+        assert [row["location"] for row in procurement] == [loc_b, loc_c, loc_a]
+        assert [row["supplier"] for row in procurement] == [loc_b, loc_c, loc_a]
     assert (tmp_path / "out0/dump.sql").read_bytes() == (tmp_path / "out1/dump.sql").read_bytes()
 
 

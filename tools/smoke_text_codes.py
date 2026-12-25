@@ -27,7 +27,9 @@ def check(exe):
         for kind in ("csv", "xlsx"):
             source = root / kind
             source.mkdir()
-            for name in ("a_CONFIG_202612250001.csv", "b_alias.xlsx", "c_status.csv"):
+            for name in ("a_CONFIG_202612250001.csv", "b_alias.xlsx", "c_status.csv",
+                         "Sp_TT_Route_202612250001.csv", "sp_tt_test.xlsx", "sp_process_config.csv",
+                         "settings_sp.csv", "B_KEY_FIGURES_SP_202612250001.csv", "key_figures_sp.xlsx"):
                 (source / name).write_bytes(b"\xff")
             columns = ("comp", "item", "loc", "locfr", "locto", "mot", "dmdstream", "prodsource", "res")
             rows = [[*columns, "quantity"],
@@ -54,12 +56,19 @@ def check(exe):
             with (source / "optimizer_demand.csv").open("w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream, delimiter=";").writerows([
                     ["product", "client"], [7300019, "SYN_CODE_2.9KG"], ["SYN_CODE_2.9KG", 7300019]])
+            with (source / "optimizer_procurement.csv").open("w", encoding="utf-8", newline="") as stream:
+                csv.writer(stream, delimiter=";").writerows([
+                    ["location", "supplier"], [7300019, "SYN_CODE_2.9KG"], ["SYN_CODE_2.9KG", 7300019]])
             with (source / "optimizer_bom.csv").open("w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream, delimiter=";").writerows([
                     ["bomnum", "product"], [7300019, "SYN_CODE_2.9KG"], ["SYN_CODE_2.9KG", 7300019]])
             with (source / "optimizer_production.csv").open("w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream, delimiter=";").writerows([
-                    ["resource", "resource_period"], [7300019, 17], ["SYN_CODE_2.9KG", 18]])
+                    ["resource", "resource_period", "prodver"], [7300019, 17, "SYN_CODE_2.9KG"],
+                    ["SYN_CODE_2.9KG", 18, 7300019]])
+            with (source / "production_version.csv").open("w", encoding="utf-8", newline="") as stream:
+                csv.writer(stream, delimiter=";").writerows([
+                    ["prodver", "qty"], [7300019, 1], ["SYN_CODE_2.9KG", 2]])
             dumps = []
             for repeat in range(2):
                 output = root / f"out-{kind}-{repeat}"
@@ -81,11 +90,17 @@ def check(exe):
                     routes = list(csv.DictReader(stream))
                 with (output / "csv" / entries["optimizer_demand"]["file"]).open(encoding="utf-8", newline="") as stream:
                     demand = list(csv.DictReader(stream))
+                with (output / "csv" / entries["optimizer_procurement"]["file"]).open(encoding="utf-8", newline="") as stream:
+                    procurement = list(csv.DictReader(stream))
                 with (output / "csv" / entries["optimizer_bom"]["file"]).open(encoding="utf-8", newline="") as stream:
                     bom = list(csv.DictReader(stream))
                 with (output / "csv" / entries["optimizer_production"]["file"]).open(encoding="utf-8", newline="") as stream:
                     production = list(csv.DictReader(stream))
                 assert [row["resource_period"] for row in production] == ["17", "18"]
+                with (output / "csv" / entries["production_version"]["file"]).open(encoding="utf-8", newline="") as stream:
+                    versions = list(csv.DictReader(stream))
+                assert [r["prodver"] for r in production] == [r["prodver"] for r in reversed(versions)]
+                assert all(r["prodver"].startswith("prodver_") for r in versions)
                 for i, row in enumerate(actual):
                     assert row["loc"] == row["locfr"] == row["locto"] == extra[1-i]["loc"] == extra[i]["locto"]
                     assert row["item"] == row["comp"] == extra[1-i]["comp"] == demand[1-i]["product"]
@@ -93,6 +108,7 @@ def check(exe):
                     assert row["prodsource"] == bom[1-i]["bomnum"] and row["prodsource"].startswith("prodsource_")
                     assert row["item"] == bom[i]["product"]
                     assert row["loc"].startswith("loc_") and row["item"].startswith("item_")
+                    assert row["loc"] == procurement[1-i]["location"] == procurement[i]["supplier"]
                     assert row["mot"] == routes[1-i]["transport_type"] and row["mot"].startswith("mot_")
                     assert row["locfr"] == routes[1-i]["loc_from"] == routes[i]["loc_to"]
                     assert row["res"] == production[1-i]["resource"] and row["res"].startswith("res_")
@@ -103,13 +119,14 @@ def check(exe):
                     assert "-2476.700000000000000001" in text
                 report = json.loads((output / "report.json").read_text(encoding="utf-8"))
                 assert {e["table"].split(".")[1] for e in report["skipped_tables"]} == {
-                    "a_config", "b_alias", "c_status"}
+                    "a_config", "b_alias", "c_status", "settings_sp", "b_key_figures_sp", "key_figures_sp",
+                    "sp_tt_route", "sp_tt_test", "sp_process_config"}
                 assert report["dataset_published"] and report["validation"]["preserved_fields_equal"]
                 book = load_workbook(private_map, read_only=True, data_only=False)
                 try:
                     mappings = list(book.active.values)[1:]
-                    assert sorted(new for _, old, new in mappings if old == "7300019") == [
-                        actual[1][key] for key in ("dmdstream", "item", "loc", "mot", "prodsource", "res")]
+                    expected = [actual[1][key] for key in ("dmdstream", "item", "loc", "mot", "prodsource", "res")]
+                    assert sorted(new for _, old, new in mappings if old == "7300019") == sorted(expected + [versions[0]["prodver"]])
                 finally:
                     book.close()
                 dumps.append(hashlib.sha256((output / "dump.sql").read_bytes()).hexdigest())

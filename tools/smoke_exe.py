@@ -224,7 +224,7 @@ def check(exe):
                     assert entry["table"] == "optimizer_production"
                     assert row["product"] == "item_000001"
                     assert row["bomnum"] == "prodsource_000001"
-                    assert row["resource"] == "res_000001" and row["location"] == "location_000001"
+                    assert row["resource"] == "res_000001" and row["location"] == "loc_000001"
                     assert row["qty"] == "1234567890.123456789"
                     assert row["cost"] == "" and "cost" in entry["empty_null_columns"]
         assert (root / "bypass-out-1/dump.sql").read_bytes() == (root / "bypass-out-2/dump.sql").read_bytes()

@@ -54,7 +54,7 @@ def test_optimizer_csv_has_distinct_column_labels_and_keeps_all_values(tmp_path)
         assert len(OPTIMIZER_COLUMNS) == 36
         assert list(rows[0]) == OPTIMIZER_COLUMNS
         assert [rows[0][column] for column in OPTIMIZER_COLUMNS[:4]] == [
-            "item_000001", "res_000001", "location_000001", "prodsource_000001"
+            "item_000001", "res_000001", "loc_000001", "prodsource_000001"
         ]
         assert rows[1]["product"] == "item_000002"
         assert rows[1]["resource"] == rows[0]["resource"]
