@@ -10,6 +10,7 @@ from collections import OrderedDict
 from decimal import Decimal, localcontext
 
 from .errors import AnonymizerError, Cancelled
+from .metadata import CODE_GROUPS, CODE_ROOTS
 from . import json_data
 from . import canonical
 
@@ -20,7 +21,8 @@ INDUSTRIES = {
     "consumer": {"title": "Потребительские товары", "products": ["Laundry detergent", "Liquid soap", "Mild shampoo", "Cleaning gel", "Detergent base", "Fragrance", "Plastic bottle", "Transport carton"]},
     "industrial": {"title": "Машиностроение", "products": ["Centrifugal pump", "Control valve", "Cast housing", "Drive shaft", "Bearing", "Steel sheet", "Fastener kit", "Electric motor"]},
 }
-PREFIX = {("item", "item"): "ITEM", ("loc", "loc"): "LOC", ("res", "res"): "RES", ("prodsource_sp", "prodsource"): "PS", ("demand_stream", "dmdstream"): "DS"}
+PREFIX = {**{root: group.upper() for group, root in CODE_ROOTS.items()},
+          CODE_ROOTS["prodsource"]: "PS", CODE_ROOTS["dmdstream"]: "DS"}
 UNITS = {"KG", "G", "T", "TON", "L", "ML", "HL", "M", "M2", "M3", "CM", "MM", "PC", "PCS", "EA", "ST", "H", "HR", "MIN", "S", "PAL", "BOX", "ШТ", "КГ", "Л", "М"}
 FLAGS = {"", "X", "0", "1", "Y", "N", "true", "false", "TRUE", "FALSE", "x"}
 MAX_GENERIC_RETRIES = 1024
@@ -444,6 +446,16 @@ class Transformer:
         self.model, self.project, self.store = model, project, store
         self.contract = contract
         self.referenced_roots = {store.root(schema, table, field["name"]) for (schema, table), data in store.tables.items() for field in data["fields"] if field.get("fk")} if store else set()
+        # Choose a code that fits even if the narrowest column is read last.
+        self.code_lengths = {}
+        if store:
+            for (schema, table), data in store.tables.items():
+                for field in data["fields"]:
+                    group = CODE_GROUPS.get(field["name"].casefold())
+                    length = field.get("length")
+                    if group and field["type"] == "TEXT" and length:
+                        key = schema, group
+                        self.code_lengths[key] = min(length, self.code_lengths.get(key, length))
         self.changed = 0
 
     def rule(self, table, field, schema=None):
@@ -457,6 +469,8 @@ class Transformer:
         if self.contract and (schema, table, col) in self.contract.assignments:
             return "connectivity-id"
         if self.store and self.store.bypass_model:
+            if field["type"] in {"NUMBER", "INTEGER"} and col.casefold() in CODE_GROUPS:
+                return "numeric-id"
             if field["type"] in {"NUMBER", "INTEGER", "BOOLEAN", "DATE", "DATE_TIME", "TIME"}:
                 return "preserve"
             return "json" if field["type"] == "JSONB" else "uuid" if field["type"] == "UUID" else "text"
@@ -497,12 +511,23 @@ class Transformer:
                 value = old
             elif self.store and self.store.bypass_model:
                 domain = f"generic:{schema}:{table}.{col}"
+                group = CODE_GROUPS.get(col.casefold())
+                length = field.get("length")
+                if group and rule != "json":
+                    # Reuse the master table's existing dictionary, never mix
+                    # text keys (including leading zeros) with physical IDs.
+                    master, key = CODE_ROOTS[group]
+                    domain = f"generic:{schema}:{master}.{key}"
+                    if rule == "text":
+                        length = self.code_lengths.get((schema, group))
+                    else:
+                        domain += ":" + rule
                 if rule == "json":
                     value = json_data.dump(self.json_transform(json_data.load(old), schema, table, col))
                 else:
-                    value = self.project.pseudonym(domain, old, field.get("length"), uuid_type=rule == "uuid",
-                                                   label=None if rule == "uuid" else "text", avoid_original=rule == "text",
-                                                   text_prefix=col if rule == "text" else None)
+                    value = self.project.pseudonym(domain, old, length, uuid_type=rule == "uuid",
+                                                   numeric=rule == "numeric-id", avoid_original=rule == "text",
+                                                   text_prefix=(group or col) if rule == "text" else None)
                     if value == old:
                         raise AnonymizerError(f"Таблица {table}, колонка {col}: замена совпала с исходным текстом. Нужен другой проект.")
             elif rule == "json":
@@ -526,7 +551,12 @@ class Transformer:
                 else:
                     is_key = bool(field.get("keys")) or root != (table, col) or root in PREFIX
                     label = None if is_key else ("brand" if "brand" in col else "category" if "category" in col else "planner" if "planner" in col else "address" if "address" in col else "supplier" if "supplier" in col else "text")
-                    value = self.project.pseudonym(f"{rschema}:{root[0]}.{root[1]}", old, field.get("length"), root=root, label=label)
+                    length = field.get("length")
+                    if root == CODE_ROOTS.get(rcolumn):
+                        limit = self.code_lengths.get((rschema, rcolumn))
+                        if limit:
+                            length = min(length, limit) if length else limit
+                    value = self.project.pseudonym(f"{rschema}:{root[0]}.{root[1]}", old, length, root=root, label=label)
                 technical = (root[0] == "uom" and old.upper() in UNITS) or ((col.endswith("flag") or col in {"fixed", "active", "finprod"}) and old in FLAGS) or (col == "abc" and old in {"A", "B", "C"}) or (col == "xyz" and old in {"X", "Y", "Z"})
                 if value == old and not technical:
                     raise AnonymizerError(f"Таблица {table}, колонка {col}: сгенерированная замена совпала с исходным текстом. Нужен другой проект.")

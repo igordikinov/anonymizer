@@ -54,9 +54,9 @@ def test_optimizer_csv_has_distinct_column_labels_and_keeps_all_values(tmp_path)
         assert len(OPTIMIZER_COLUMNS) == 36
         assert list(rows[0]) == OPTIMIZER_COLUMNS
         assert [rows[0][column] for column in OPTIMIZER_COLUMNS[:4]] == [
-            f"{column}_000001" for column in OPTIMIZER_COLUMNS[:4]
+            "item_000001", "res_000001", "location_000001", "prodsource_000001"
         ]
-        assert rows[1]["product"] == "product_000002"
+        assert rows[1]["product"] == "item_000002"
         assert rows[1]["resource"] == rows[0]["resource"]
         assert rows[2] == rows[0]
         for row in rows:
@@ -66,7 +66,7 @@ def test_optimizer_csv_has_distinct_column_labels_and_keeps_all_values(tmp_path)
     assert outputs[0] == outputs[1]
 
 
-def test_column_labels_do_not_infer_links_between_optimizer_tables(tmp_path):
+def test_optimizer_products_share_codes_without_inferring_foreign_keys(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     (source / "optimizer_production.csv").write_text(
@@ -75,8 +75,9 @@ def test_column_labels_do_not_infer_links_between_optimizer_tables(tmp_path):
     (source / "optimizer_bom.csv").write_text("product\nSYN_SHARED\n", encoding="utf-8")
     output = tmp_path / "out"
     report = run(Options(source, output, tmp_path / "private.snpanon", bypass_model=True, delimiter=","))
-    assert exported_rows(output, "optimizer_bom")[0]["product"] == "product_000001"
-    assert exported_rows(output, "optimizer_production")[1]["product"] == "product_000002"
+    shared = exported_rows(output, "optimizer_bom")[0]["product"]
+    first, second = exported_rows(output, "optimizer_production")
+    assert shared == second["product"] != first["product"]
     assert not report["relationships_checked"] and not report["keys_checked"]
 
 
@@ -86,15 +87,15 @@ def test_typed_sql_labels_avoid_original_and_fit_short_fields(tmp_path):
         "CREATE TABLE public.custom (product text, resource varchar(1), "
         "quantity numeric, day date);"
         "INSERT INTO public.custom VALUES "
-        "('product_000001','1',1234567890.123456789,'2026-10-29'),"
+        "('item_000001','1',1234567890.123456789,'2026-10-29'),"
         "('SYN_SECOND','2',42,'2026-10-30');",
         encoding="utf-8",
     )
     output = tmp_path / "out"
     report = run(Options(source, output, tmp_path / "private.snpanon", bypass_model=True))
     first, second = exported_rows(output)
-    assert first["product"] == "product_000002"
-    assert second["product"] == "product_000003"
+    assert first["product"] == "item_000002"
+    assert second["product"] == "item_000003"
     assert first["resource"] == "2" and second["resource"] == "3"
     assert first["quantity"] == "1234567890.123456789"
     assert second["quantity"] == "42"
@@ -106,23 +107,23 @@ def test_legacy_project_keeps_old_labels_and_adds_column_labels_stably(tmp_path)
     path = tmp_path / "private.snpanon"
     project = Project(path, "food")
     legacy = project.pseudonym(
-        "generic:public:custom.product", "SYN_OLD", label="text", avoid_original=True
+        "generic:public:custom.note", "SYN_OLD", label="text", avoid_original=True
     )
     project.finish(True)
     assert legacy == "Attribute 0001"
     source = tmp_path / "source"
     source.mkdir()
     (source / "custom.csv").write_text(
-        "product,resource\nSYN_OLD,SYN_SHARED\nSYN_NEW,SYN_SHARED\n", encoding="utf-8"
+        "note,resource\nSYN_OLD,SYN_SHARED\nSYN_NEW,SYN_SHARED\n", encoding="utf-8"
     )
     outputs = []
     for name in ("first", "repeat"):
         output = tmp_path / name
         run(Options(source, output, path, bypass_model=True))
         first, second = exported_rows(output)
-        assert first["product"] == legacy
-        assert second["product"] == "product_000002"
-        assert first["resource"] == second["resource"] == "resource_000001"
+        assert first["note"] == legacy
+        assert second["note"] == "note_000002"
+        assert first["resource"] == second["resource"] == "res_000001"
         outputs.append((output / "dump.sql").read_bytes())
     assert outputs[0] == outputs[1]
 

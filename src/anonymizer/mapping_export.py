@@ -25,8 +25,7 @@ ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\uFFFE\uFFFF]")
 LABEL_BYTES = 24 * 1024
 LABEL_MARKER = "\n… (список полей сокращён)"
 DOMAIN_TITLES = {"LOCATION": "Локация", "PRODUCT": "Продукт",
-                 "RESOURCE_PROD": "Ресурс производства", "RESOURCE_STOCK": "Ресурс хранения",
-                 "RESOURCE_TRANSP": "Ресурс перевозки",
+                 "RESOURCE": "Ресурс",
                  "BOM": "Спецификация", "TRANSPORT_TYPE": "Тип транспорта", "CLIENT": "Клиент"}
 SNP_DOMAIN_TITLES = {"ITEM": "Товар", "LOCATION": "Локация", "MOT": "Способ перевозки",
                      "RESOURCE": "Ресурс SNP", "PRODSOURCE": "Источник производства",

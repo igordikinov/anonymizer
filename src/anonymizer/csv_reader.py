@@ -56,15 +56,21 @@ def parse_csv(path, store, check=lambda: None, encoding="utf-8-sig", delimiter=N
                "table": re.sub(r"_\d{12,}$", "", p.stem).lower()} for p in (files if files is not None else sorted(path.glob("*.csv")))]
     if not entries:
         raise AnonymizerError("В выбранной папке нет CSV.")
-    identities = [(entry["schema"], entry["table"]) for entry in entries]
-    if len(set(identities)) != len(identities):
-        raise AnonymizerError("Таблица повторяется в нескольких файлах CSV; оставьте один файл на таблицу.")
-    done = 0
+    active = {}
     for entry in entries:
         check()
         file = (path / entry["file"]).resolve()
         if not file.is_relative_to(path.resolve()) or not file.is_file():
             raise AnonymizerError("Некорректный путь CSV в manifest.json.")
+        name = entry["schema"], entry["table"]
+        if store.exclude_by_name(name):
+            continue
+        if name in active:
+            raise AnonymizerError("Таблица повторяется в нескольких файлах CSV; оставьте один файл на таблицу.")
+        active[name] = (entry, file)
+    done = 0
+    for entry, file in active.values():
+        check()
         try:
             _read_csv_file(store, check, entry, file, encoding, delimiter, manifest, path)
         except (Cancelled, InputLimitError):

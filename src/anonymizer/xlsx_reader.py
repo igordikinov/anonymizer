@@ -667,7 +667,8 @@ def parse_xlsx(path, store, check=lambda: None, schema="public", progress=lambda
     name = schema, table
     try:
         check()
-        _read(path, store, check, schema, table)
+        if not store.exclude_by_name(name):
+            _read(path, store, check, schema, table)
     except (Cancelled, XLSXLimitError, InputLimitError):
         raise
     except (AnonymizerError, OSError, ValueError, RuntimeError, NotImplementedError,

@@ -263,8 +263,17 @@ def literal(tokens, lexer):
     lexer.fail("INSERT поддерживает только литералы")
 
 
+def _data_columns(lex, store, name):
+    # Even excluded blocks must have a supported header and a known boundary.
+    excluded = store.exclude_by_name(name)
+    if lex.peek().value == "(":
+        columns = [g[0].value for g in comma_groups(lex)]
+        return None if excluded else columns
+    return None if excluded else store.columns(name)
+
+
 def parse_sql(path: Path, store, check=lambda: None, encoding="utf-8-sig", progress=lambda n: None, skip_error_tables=False):
-    """Store interface: define, columns, add_row, ensure, skipped, drop_table."""
+    """Stream supported statements without executing SQL."""
     schema = "public"
     with path.open(encoding=encoding, newline="") as stream:
         reader = Reader(stream, check, encoding)
@@ -285,6 +294,11 @@ def parse_sql(path: Path, store, check=lambda: None, encoding="utf-8-sig", progr
                         if lex.peek().is_("IF"):
                             expect(lex, "IF"); expect(lex, "NOT"); expect(lex, "EXISTS")
                         name = qualified(lex, schema)
+                        if store.exclude_by_name(name):
+                            for _ in comma_groups(lex):
+                                pass
+                            skip_statement(lex)
+                            continue
                         fields, constraints, fk_groups, key_groups = [], [], [], []
                         for group in comma_groups(lex):
                             if group[0].is_("CONSTRAINT") or group[0].is_("PRIMARY") or group[0].is_("UNIQUE") or group[0].is_("FOREIGN") or group[0].is_("CHECK"):
@@ -330,12 +344,13 @@ def parse_sql(path: Path, store, check=lambda: None, encoding="utf-8-sig", progr
             elif t.is_("COPY"):
                 name = qualified(lex, schema)
                 try:
-                    full_columns = [g[0].value for g in comma_groups(lex)] if lex.peek().value == "(" else store.columns(name)
+                    full_columns = _data_columns(lex, store, name)
                     expect(lex, "FROM"); expect(lex, "STDIN"); expect(lex, ";")
                     if reader.readline().strip():
                         lex.fail("Данные COPY должны начинаться со следующей строки")
-                    columns = store.ensure(name, full_columns)
-                    kept_indexes = [i for i, col in enumerate(full_columns) if col in set(columns)]
+                    if full_columns is not None:
+                        columns = store.ensure(name, full_columns)
+                        kept_indexes = [i for i, col in enumerate(full_columns) if col in set(columns)]
                     while True:
                         check()
                         line = reader.readline()
@@ -343,6 +358,8 @@ def parse_sql(path: Path, store, check=lambda: None, encoding="utf-8-sig", progr
                             lex.fail("Незавершённый COPY")
                         if line.rstrip("\r\n") == "\\.":
                             break
+                        if full_columns is None:
+                            continue
                         raw = line.rstrip("\r\n").split("\t")
                         if len(raw) != len(full_columns):
                             lex.fail("Число полей COPY не совпадает со списком колонок")
@@ -362,17 +379,19 @@ def parse_sql(path: Path, store, check=lambda: None, encoding="utf-8-sig", progr
                 expect(lex, "INTO")
                 name = qualified(lex, schema)
                 try:
-                    full_columns = [g[0].value for g in comma_groups(lex)] if lex.peek().value == "(" else store.columns(name)
+                    full_columns = _data_columns(lex, store, name)
                     expect(lex, "VALUES")
-                    columns = store.ensure(name, full_columns)
-                    kept_indexes = [i for i, col in enumerate(full_columns) if col in set(columns)]
+                    if full_columns is not None:
+                        columns = store.ensure(name, full_columns)
+                        kept_indexes = [i for i, col in enumerate(full_columns) if col in set(columns)]
                     while True:
                         row = [literal(g, lex) for g in comma_groups(lex)]
-                        if len(row) != len(full_columns):
-                            lex.fail("Число значений INSERT не совпадает с колонками")
-                        store.add_row(name, columns, [row[i] for i in kept_indexes])
-                        if store.count % 1000 == 0:
-                            progress(reader.read_bytes)
+                        if full_columns is not None:
+                            if len(row) != len(full_columns):
+                                lex.fail("Число значений INSERT не совпадает с колонками")
+                            store.add_row(name, columns, [row[i] for i in kept_indexes])
+                            if store.count % 1000 == 0:
+                                progress(reader.read_bytes)
                         if lex.peek().value == ",":
                             lex.pop()
                         else:

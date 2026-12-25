@@ -6,7 +6,7 @@
 .\distrib\SNP-Anonymizer.exe --input C:\data\snp_input --output C:\data\snp_anonymous_new --project C:\private\snp_connected.snpanon --bypass-model --connectivity-profile builtin:snp-v1 --require-integrity
 ```
 
-SNP v1 и Optimizer v2 — отдельные профили. Они не объединяют карты между собой. Ресурсы SNP не включаются в домены `resource_prod`, `resource_stock` или `resource_transp`.
+SNP v1 и Optimizer v2 используют отдельные проекты. Внутри каждого проекта поля `res` и `resource` во всех таблицах одной схемы получают общие замены, включая ресурсы производства, хранения и перевозки.
 
 ## Таблицы и общие коды
 

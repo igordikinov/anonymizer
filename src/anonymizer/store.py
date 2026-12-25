@@ -9,6 +9,7 @@ from .generic_input import InputInference, InputLimitError, inferred_type, norma
 from .metadata import SYSTEM, physical_type, sql_type, system_field
 
 MAX_INPUT_METADATA = 16 * 1024**2
+EXCLUDED_SUFFIXES = ("_config", "_alias", "_status")
 
 
 class Store:
@@ -34,9 +35,22 @@ class Store:
         self.declarations, self._declaration_costs, self._declaration_bytes = {}, {}, 0
         self.dropped_columns: list[tuple[str, str]] = []
         self.dropped_tables: list[tuple[str, str]] = []  # (schema.table, причина)
+        self.excluded_tables: dict[tuple[str, str], str] = {}
         self._dropped_names: set = set()
         self.count, self.batch, self.batch_bytes = 0, [], 0
         self._next_table_id = 1
+
+    def exclude_by_name(self, name):
+        """Record one bounded diagnostic per table, before reading its data."""
+        if not name[1].casefold().endswith(EXCLUDED_SUFFIXES):
+            return False
+        if name not in self.excluded_tables:
+            suffix = name[1][name[1].rfind("_"):].casefold()
+            reason = f"Таблица исключена по окончанию имени {suffix}."
+            self._reserve_input_drop(name, reason)
+            self._dropped_names.add(name)
+            self.excluded_tables[name] = reason
+        return True
 
     def define(self, name, fields, fk_groups=(), key_groups=(), from_model=False):
         if name in self._dropped_names:

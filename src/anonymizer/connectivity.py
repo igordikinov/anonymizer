@@ -12,7 +12,7 @@ from uuid import UUID
 
 from .errors import AnonymizerError
 from . import canonical
-from .metadata import SYSTEM
+from .metadata import CODE_GROUPS, SYSTEM
 
 PROFILE_FORMAT = "snp-anonymizer-connectivity-v1"
 COMPILER_VERSION = "1"
@@ -21,11 +21,6 @@ MAX_CONTRACT_BYTES = 16 * 1024 * 1024
 BUILTIN_PROFILES = {
     "builtin:optimizer-v2": "optimizer-v2.json",
     "builtin:snp-v1": "snp-v1.json",
-}
-OPTIMIZER_RESOURCES = {
-    ("optimizer_production", "resource"): ("RESOURCE_PROD", "resource_prod"),
-    ("optimizer_storage", "resource"): ("RESOURCE_STOCK", "resource_stock"),
-    ("optimizer_transportation", "resource"): ("RESOURCE_TRANSP", "resource_transp"),
 }
 
 
@@ -216,7 +211,7 @@ def load_profile(value=None):
     if value is None or value == "":
         return None
     if str(value) == "builtin:optimizer-v1":
-        raise ContractError("Optimizer v1 больше не применяется: он объединял разные виды ресурсов. Выберите builtin:optimizer-v2 и новый проект .snpanon.")
+        raise ContractError("Optimizer v1 больше не поддерживается. Выберите builtin:optimizer-v2 и новый проект .snpanon.")
     try:
         if isinstance(value, dict):
             raw = _json(value).encode("utf-8")
@@ -230,7 +225,10 @@ def load_profile(value=None):
                     raw = stream.read(MAX_PROFILE_BYTES + 1)
         if len(raw) > MAX_PROFILE_BYTES:
             raise ContractError("Профиль связности превышает 1 МиБ.")
-        return _normalize_profile(json.loads(raw.decode("utf-8-sig")))
+        profile = _normalize_profile(json.loads(raw.decode("utf-8-sig")))
+        if profile["profile_id"] == "optimizer-v1":
+            raise ContractError("Optimizer v1 больше не поддерживается. Выберите builtin:optimizer-v2 и новый проект .snpanon.")
+        return profile
     except ContractError:
         raise
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
@@ -238,17 +236,20 @@ def load_profile(value=None):
 
 
 def input_text_hints(profile):
-    """SNP v1 explicitly declares symbolic input roles before inference.
+    """Keep the other Optimizer location roles compatible with loc_from/loc_to.
 
-    Keep this opt-in canonical contract separate from Optimizer and existing
-    custom profiles. Declared SQL/manifest types never call the inference path.
-    The returned immutable metadata is charged to the Store catalog budget.
+    Only canonical built-ins add hints. SQL/manifest types bypass inference.
     """
-    if profile is None or profile.get("profile_id") != "snp-v1" or profile != load_profile("builtin:snp-v1"):
+    if profile is None:
+        return frozenset()
+    if profile.get("profile_id") == "optimizer-v2" and profile == load_profile("builtin:optimizer-v2"):
+        domains = [d for d in profile["domains"] if d["id"] == "LOCATION"]
+    elif profile.get("profile_id") == "snp-v1" and profile == load_profile("builtin:snp-v1"):
+        domains = [d for d in profile["domains"] if d["kind"] == "TEXT"]
+    else:
         return frozenset()
     return frozenset((member["table"], member["column"])
-                     for domain in profile["domains"] if domain["kind"] == "TEXT"
-                     for member in domain["members"])
+                     for domain in domains for member in domain["members"])
 
 
 def _physical(store, name):
@@ -408,64 +409,6 @@ def _input_declarations(store):
     return result
 
 
-def _resource_conflict():
-    raise ContractError("Ресурсы производства, хранения и перевозки должны обезличиваться отдельно.")
-
-
-def _guard_resource_profile(profile, check):
-    """Reject forbidden role equalities even when a declared table is absent.
-
-    This temporary graph is bounded by the profile budget, never by input rows.
-    It validates the profile; it does not bind missing physical input fields.
-    """
-    parents = {}
-
-    def find(node):
-        parents.setdefault(node, node)
-        while parents[node] != node:
-            parents[node] = parents[parents[node]]
-            node = parents[node]
-        return node
-
-    def unite(nodes):
-        if nodes:
-            root = find(nodes[0])
-            for node in nodes[1:]:
-                check()
-                parents[find(node)] = root
-
-    for domain in profile["domains"]:
-        check()
-        unite([(member["table"], member["column"]) for member in domain["members"]])
-    for relation in profile["relations"]:
-        check()
-        if relation["predicate"] == "equality":
-            for index in range(len(relation["source"]["members"][0]["columns"])):
-                unite([(member["table"], member["columns"][index])
-                       for side in ("source", "target") for member in relation[side]["members"]])
-    if len({find(role) for role in OPTIMIZER_RESOURCES}) != len(OPTIMIZER_RESOURCES):
-        _resource_conflict()
-
-
-def _guard_resource_components(parents, find, assignments, check):
-    owners = {}
-    for node in parents:
-        check()
-        role = node[-2:]
-        if role in OPTIMIZER_RESOURCES:
-            root = find(node)
-            if owners.setdefault(root, role) != role:
-                _resource_conflict()
-    owners = {}
-    for node, domain in assignments.items():
-        check()
-        role = node[-2:]
-        if role in OPTIMIZER_RESOURCES:
-            key = domain["mapping_domain"]
-            if owners.setdefault(key, role) != role:
-                _resource_conflict()
-
-
 def compile_contract(store, profile_spec=None, check=lambda: None):
     profile = load_profile(profile_spec)
     contract = Contract(profile=profile)
@@ -486,8 +429,6 @@ def compile_contract(store, profile_spec=None, check=lambda: None):
     if base_cost + profile_cost + declared_cost > MAX_CONTRACT_BYTES:
         raise ContractError("Превышен лимит метаданных связности.", "CHECK_INCOMPLETE")
     strict_builtin = profile is not None and profile == load_profile("builtin:optimizer-v2")
-    if profile is not None:
-        _guard_resource_profile(profile, check)
     # Explicit FK declarations form components only for domain unification;
     # they do not infer a domain from a column name or ALIASES fallback.
     parents = {}
@@ -516,9 +457,28 @@ def compile_contract(store, profile_spec=None, check=lambda: None):
         scopes = [(schema, [schema], ns_labels[schema]) for schema in schemas]
         if profile["namespace_rule"] == "shared":
             scopes = [("shared", schemas, "ns1")]
-        # Explicit equality relations can bind an ID role not repeated in the
-        # domain's member list. Compile all positions before allocating codes.
+        code_nodes = {}
+        for name, data in store.tables.items():
+            physical = _physical(store, name)
+            for f in data["fields"]:
+                column = f["name"]
+                group = CODE_GROUPS.get(column.casefold())
+                if group and column in physical:
+                    code_nodes.setdefault((name[0], group), []).append((*name, column))
         for _, scope_schemas, _ in scopes:
+            # Attach extra tables to the same profile assignment, even when the
+            # corresponding master is absent. Do not invent FK or required fields.
+            anchors = {}
+            for spec in profile["domains"]:
+                for member in spec["members"]:
+                    group = CODE_GROUPS.get(member["column"].casefold())
+                    if group:
+                        node = (scope_schemas[0], member["table"], member["column"])
+                        union(anchors.setdefault(group, node), node)
+            for schema in scope_schemas:
+                for group, anchor in anchors.items():
+                    for node in code_nodes.get((schema, group), ()):
+                        union(anchor, node)
             for relation in profile["relations"]:
                 if relation["predicate"] != "equality":
                     continue
@@ -570,7 +530,7 @@ def compile_contract(store, profile_spec=None, check=lambda: None):
                 except ContractError as error:
                     raise ContractError(f"Домен {spec['id']}: {error.detail}", error.code) from None
                 required_prefix = None
-                if strict_builtin and spec["id"] in {value[0] for value in OPTIMIZER_RESOURCES.values()}:
+                if strict_builtin and spec["id"] == "RESOURCE":
                     required_prefix = spec["prefix"]
                     if kind != "TEXT" or (length is not None and length < len(required_prefix) + 7):
                         raise ContractError("Поле ресурса должно быть текстовым и вмещать обязательный префикс с шестизначным кодом.")
@@ -619,8 +579,6 @@ def compile_contract(store, profile_spec=None, check=lambda: None):
                 contract.keys.append(key)
                 if key["required"]:
                     contract.required_checks.append(key["id"])
-    if profile is not None or not store.bypass_model:
-        _guard_resource_components(parents, find, contract.assignments, check)
     # Physical DDL constraints and model declarations remain separate checks.
     for name, _, fks, keys in declarations:
         label = ns_labels[name[0]]

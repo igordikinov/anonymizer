@@ -43,6 +43,8 @@ def parse_tabular(path, store, check=lambda: None, encoding="utf-8-sig", delimit
     seen = set()
     for file in files:
         name = table_name(file)
+        if store.exclude_by_name((schema, name)):
+            continue
         if name in seen:
             raise AnonymizerError("Таблица повторяется в нескольких файлах CSV/XLSX; оставьте один файл на таблицу.")
         seen.add(name)

@@ -7,11 +7,19 @@ from importlib.resources import files
 from .errors import AnonymizerError
 
 SYSTEM = {"sys_id", "change_author", "update_date_time"}
-ALIASES = {"item": ("item", "item"), "comp": ("item", "item"),
-           "loc": ("loc", "loc"), "locfr": ("loc", "loc"), "locto": ("loc", "loc"),
-           "manufloc": ("loc", "loc"), "vendorloc": ("loc", "loc"), "storloc": ("loc", "loc"),
-           "res": ("res", "res"), "prodsource": ("prodsource_sp", "prodsource"),
-           "dmdstream": ("demand_stream", "dmdstream")}
+CODE_GROUPS = {
+    "item": "item", "comp": "item", "product": "item",
+    "dmdstream": "dmdstream", "client": "dmdstream",
+    "prodsource": "prodsource", "bomnum": "prodsource",
+    "res": "res", "resource": "res",
+    "loc": "loc", "locfr": "loc", "locto": "loc", "loc_from": "loc", "loc_to": "loc",
+    "mot": "mot", "transport_type": "mot",
+}
+CODE_ROOTS = {"item": ("item", "item"), "loc": ("loc", "loc"), "mot": ("mot", "mot"),
+              "dmdstream": ("demand_stream", "dmdstream"),
+              "prodsource": ("prodsource_sp", "prodsource"), "res": ("res", "res")}
+ALIASES = {**{col: CODE_ROOTS[group] for col, group in CODE_GROUPS.items()},
+           "manufloc": ("loc", "loc"), "vendorloc": ("loc", "loc"), "storloc": ("loc", "loc")}
 
 
 def system_field(field):
@@ -83,7 +91,19 @@ class Model:
     def __init__(self, path=None):
         content = path.read_text(encoding="utf-8") if path else files("anonymizer").joinpath("resources/model.json").read_text(encoding="utf-8")
         self.data = json.loads(content)
-        self.tables = self.data["tables"]
+        self.tables = self.data["tables"].copy()
+        # Correct only known misdirected snapshot references, never input DDL.
+        for table, column, wrong in (("adjusted_distr_receipts", "mot", "uom"),
+                                     ("capacity_view_sp", "res", "loc"),
+                                     ("sp_heuristic_marking", "product", "mot")):
+            if path is not None or table not in self.tables:
+                continue
+            target, key = ALIASES[column]
+            entry = self.tables[table]
+            self.tables[table] = dict(entry, fields=[
+                dict(f, fk={"table": target, "field": key})
+                if f["name"] == column and f.get("fk") == {"table": wrong, "field": wrong} else f
+                for f in entry["fields"]])
 
     def field(self, table, column):
         return next((f for f in self.tables.get(table, {}).get("fields", []) if f["name"] == column), None)
@@ -106,6 +126,8 @@ class Model:
                     return target
                 table, column = target
             else:
+                if column.casefold() in CODE_GROUPS:
+                    return ALIASES[column.casefold()]
                 if column in ALIASES:
                     return ALIASES[column]
                 return table, column

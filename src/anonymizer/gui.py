@@ -191,7 +191,7 @@ class Application:
         bypass_check = self.wrap_check(card, text="Обрабатывать без эталонной модели", variable=self.bypass_model)
         bypass_check.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
         self.controls.append(bypass_check.control)
-        self.wrap_label(card, text="Без эталона и без профиля: тексты заменяются независимо, числа и даты сохраняются; связность не проверена. Профиль связывает только явно объявленные поля, сохраняя дополнительные колонки.", style="Hint.TLabel").grid(row=8, column=0, columnspan=2, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
+        self.wrap_label(card, text="Во всех таблицах схемы действуют общие словари локаций (loc, locfr, locto, loc_from, loc_to), товаров (item, comp, product), потоков спроса (dmdstream, client), источников производства (prodsource, bomnum), ресурсов (res, resource) и транспорта (mot, transport_type). Без эталона и профиля связи не проверяются.", style="Hint.TLabel").grid(row=8, column=0, columnspan=2, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
         ttk.Label(card, text="Профиль связности", style="Card.TLabel").grid(row=9, column=0, sticky="w", pady=self.px(ds.SPACE_XS))
         self.connectivity_selector = ttk.Combobox(card, font=self.font_field, textvariable=self.connectivity_choice,
                                                 values=["Без профиля", "SNP v1", "Optimizer v2", "JSON-файл…"], state="readonly", width=35)

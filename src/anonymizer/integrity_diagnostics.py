@@ -6,9 +6,7 @@ from .metadata import SYSTEM
 MISSING_REASONS = frozenset({"DOMAIN_MEMBER_MISSING", "RELATION_TARGET_MISSING", "COLUMN_MISSING", "PHYSICAL_COLUMN_MISSING"})
 DOMAIN_TITLES = {
     "ITEM": "Товары и компоненты", "PRODUCT": "Товары", "LOCATION": "Локации",
-    "MOT": "Способы перевозки", "RESOURCE": "Ресурсы SNP",
-    "RESOURCE_PROD": "Ресурсы производства", "RESOURCE_STOCK": "Ресурсы хранения",
-    "RESOURCE_TRANSP": "Ресурсы перевозки", "PRODSOURCE": "Источники производства",
+    "MOT": "Способы перевозки", "RESOURCE": "Ресурсы", "PRODSOURCE": "Источники производства",
     "DEMAND_STREAM": "Потоки спроса", "DEMAND_TYPE": "Типы спроса", "CLIENT": "Клиенты",
     "TRANSPORT_TYPE": "Типы перевозки", "BOM": "Спецификации производства",
     "UOM": "Единицы измерения", "CALENDAR": "Календари", "RESOURCE_GROUP": "Группы ресурсов",

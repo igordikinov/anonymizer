@@ -7,16 +7,13 @@ import re
 from uuid import UUID
 
 from .errors import AnonymizerError
-from .metadata import SYSTEM
+from .metadata import CODE_GROUPS, SYSTEM
 
 MAX_COLUMNS = 16384
 MAX_HEADER_BYTES = 8 * 1024**2
 NUMBER = re.compile(r"[+-]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 DECIMAL_COMMA = re.compile(r"[+-]?(?:[0-9]+,[0-9]*|,[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 NATIVE_TYPES = {"TEXT", "NUMBER", "INTEGER", "BOOLEAN", "DATE", "DATE_TIME", "TIME", "UUID"}
-# Explicit user-defined code columns, even when every submitted code is digits.
-# This is local input policy, not a lookup in the disabled reference model.
-TEXT_CODE_COLUMNS = frozenset({"comp", "item", "loc"})
 
 
 class InputLimitError(AnonymizerError):
@@ -98,7 +95,7 @@ class InputInference:
         self.table, self.columns = table, tuple(columns)
         text_columns = frozenset(text_columns)
         self.text_codes = frozenset(index for index, column in enumerate(columns)
-                                    if column.casefold() in TEXT_CODE_COLUMNS or column in text_columns)
+                                    if column.casefold() in CODE_GROUPS or column in text_columns)
         self.types = ["TEXT" if index in self.text_codes else None for index in range(len(columns))]
         self.empty = [False] * len(columns)
         self.aware = [None] * len(columns)

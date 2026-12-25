@@ -33,7 +33,9 @@ def make_source(tmp_path, kind, rows, table="custom", date_style=False):
     return directory
 
 
-@pytest.mark.parametrize("column", ["comp", "item", "loc", "COMP", "Item", "Loc"])
+@pytest.mark.parametrize("column", ["comp", "item", "loc", "locfr", "locto", "COMP", "Item", "Loc", "LOCFR", "LocTo",
+                                    "mot", "MOT", "Transport_Type", "LOC_FROM", "loc_to",
+                                    "Product", "CLIENT", "dmdstream", "prodsource", "BOMNUM", "RES", "Resource"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_code_type_is_text_for_numeric_and_symbolic_values_in_any_order(column, reverse):
     state = InputInference("custom", [column])
@@ -62,7 +64,8 @@ def test_actual_pipeline_anonymizes_both_code_forms_and_keeps_measures(tmp_path,
         with (output / "csv" / entry["file"]).open(encoding="utf-8", newline="") as stream:
             actual = list(csv.DictReader(stream))
         for column in ("comp", "item", "loc"):
-            assert [r[column] for r in actual] == [f"{column}_000001", f"{column}_000002"]
+            prefix = "loc" if column == "loc" else "item"
+            assert [r[column] for r in actual] == [f"{prefix}_000001", f"{prefix}_000002"]
         expected_numbers = [str(row[3]).replace(",", ".") for row in rows]
         assert [r["quantity"] for r in actual] == expected_numbers
         for filename in ("dump.sql", "inserts.sql"):
@@ -91,8 +94,9 @@ def test_codes_keep_spelling_null_empty_and_commas_before_anonymizing(tmp_path, 
         assert list(store.rows(1)) == [[value] for value in raw[:7 if kind == "xlsx" else 8]]
 
 
-def test_xlsx_all_numeric_codes_ignore_display_date_format_and_are_anonymized(tmp_path):
-    source = make_source(tmp_path, "xlsx", [["item"], [7300019], [7300020]], date_style=True)
+@pytest.mark.parametrize("column", ["item", "locfr", "locto"])
+def test_xlsx_all_numeric_codes_ignore_display_date_format_and_are_anonymized(tmp_path, column):
+    source = make_source(tmp_path, "xlsx", [[column], [7300019], [7300020]], date_style=True)
     with Store(tmp_path / "read.sqlite", Model(), bypass_model=True) as store:
         parse_xlsx(source, store)
         assert list(store.rows(1)) == [["7300019"], ["7300020"]]
@@ -115,7 +119,7 @@ def test_explicit_manifest_numeric_type_remains_authoritative(tmp_path):
         assert list(store.rows(1)) == [["7300019"]]
 
 
-@pytest.mark.parametrize("column", ["quantity", "cost", "item_qty", "loc_capacity", "comp_cost"])
+@pytest.mark.parametrize("column", ["quantity", "cost", "item_qty", "loc_capacity", "comp_cost", "locfr_qty", "locto_cost"])
 def test_numeric_measure_type_errors_are_not_hidden(column):
     state = InputInference("custom", [column])
     state.observe(["-2476,7"])
@@ -141,3 +145,228 @@ def test_text_profile_matches_digit_code_across_csv_comp_and_native_numeric_xlsx
             row, = list(csv.DictReader(stream))
         codes.append(row["comp" if entry["table"] == "components" else "item"])
     assert codes[0] == codes[1] != "7300019"
+
+
+def exported_codes(output):
+    manifest = json.loads((output / "csv/manifest.json").read_text(encoding="utf-8"))
+    tables = {}
+    for entry in manifest["tables"]:
+        with (output / "csv" / entry["file"]).open(encoding="utf-8", newline="") as stream:
+            tables[entry["table"]] = list(csv.DictReader(stream))
+    return tables
+
+
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
+def test_transport_codes_across_snp_and_optimizer(tmp_path, profile):
+    source = make_source(tmp_path, "csv", [["mot"], ["001"], ["AIR"], [1001]], "mot")
+    make_source(tmp_path, "csv", [["loc"], ["001"], [1001]], "loc")
+    make_source(tmp_path, "csv", [["mot", "locfr", "locto", "quantity"],
+                                  ["AIR", "001", 1001, 21], [1001, 1001, "001", 22]], "adjusted_distr_plan")
+    make_source(tmp_path, "xlsx", [["transport_type", "loc_from", "loc_to", "cost"],
+                                   [1001, 1001, "001", 22], ["AIR", "001", 1001, 21]], "optimizer_transportation")
+    make_source(tmp_path, "csv", [["MOT", "Transport_Type"], [1001, "001"]], "other")
+    if profile == "builtin:optimizer-v2":
+        make_source(tmp_path, "csv", [["supplier", "location"], [1001, 1001]], "optimizer_procurement")
+    for i in range(2):
+        output = tmp_path / f"out{i}"
+        run(Options(source, output, tmp_path / "shared.snpanon", delimiter=";", bypass_model=True,
+                    connectivity_profile=profile))
+        tables = exported_codes(output)
+        mot_a, mot_b, mot_c = [row["mot"] for row in tables["mot"]]
+        loc_a, loc_b = [row["loc"] for row in tables["loc"]]
+        assert len({mot_a, mot_b, mot_c, loc_a, loc_b}) == 5
+        assert not {mot_a, mot_b, mot_c, loc_a, loc_b}.intersection({"001", "AIR", "1001"})
+        a, b = tables["adjusted_distr_plan"]
+        c, d = tables["optimizer_transportation"]
+        assert a["mot"] == d["transport_type"] == mot_b
+        assert b["mot"] == c["transport_type"] == tables["other"][0]["MOT"] == mot_c
+        assert tables["other"][0]["Transport_Type"] == mot_a
+        assert a["locfr"] == b["locto"] == c["loc_to"] == d["loc_from"] == loc_a
+        assert a["locto"] == b["locfr"] == c["loc_from"] == d["loc_to"] == loc_b
+        assert a["quantity"] == d["cost"] == "21"
+        if profile == "builtin:optimizer-v2":
+            row = tables["optimizer_procurement"][0]
+            assert row["location"] == row["supplier"] == loc_b
+    assert (tmp_path / "out0/dump.sql").read_bytes() == (tmp_path / "out1/dump.sql").read_bytes()
+
+
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
+def test_optimizer_products_and_clients_match_snp_across_imports(tmp_path, profile):
+    source = make_source(tmp_path, "xlsx", [["product", "client", "quantity"],
+                                           [1001, "001", 7], ["001", 1001, 8], ["SYN", "SYN", 9]], "optimizer_demand").parent
+    project = tmp_path / "products.snpanon"
+
+    def process(name):
+        out = tmp_path / name
+        run(Options(source, out, project, delimiter=";", bypass_model=True, connectivity_profile=profile))
+        return exported_codes(out)
+
+    before = process("first")["optimizer_demand"]
+    make_source(tmp_path, "csv", [["dmdstream"], ["SYN"], ["001"], [1001]], "demand_stream")
+    make_source(tmp_path, "csv", [["item"], ["001"], ["SYN"], [1001]], "item")
+    make_source(tmp_path, "csv", [["comp", "CLIENT", "Product"], [1001, 1001, "SYN"]], "custom")
+    data = process("second")
+    assert before == data["optimizer_demand"]
+    a, b, c = before
+    assert [r["quantity"] for r in before] == ["7", "8", "9"]
+    assert [r["item"] for r in data["item"]] == [b["product"], c["product"], a["product"]]
+    assert [r["dmdstream"] for r in data["demand_stream"]] == [c["client"], a["client"], b["client"]]
+    assert data["custom"] == [{"comp": a["product"], "CLIENT": b["client"], "Product": c["product"]}]
+    codes = {r[k] for r in before for k in ("product", "client")}
+    assert len(codes) == 6 and not codes.intersection({"1001", "001", "SYN"})
+
+
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
+def test_production_source_matches_bom_in_both_directions(tmp_path, profile):
+    source = make_source(tmp_path, "csv", [["prodsource", "item"], ["001", "001"], [1001, 1001],
+                                           ["SYN", "SYN"]], "prodsource_sp")
+    make_source(tmp_path, "xlsx", [["bomnum", "product"], ["SYN", "SYN"], ["001", "001"],
+                                    [1001, 1001]], "optimizer_bom")
+    make_source(tmp_path, "csv", [["bomnum", "cost"], [1001, 17], ["001", 18]], "optimizer_production")
+    make_source(tmp_path, "csv", [["BOMNUM", "ProdSource"], ["001", 1001]], "extra")
+    for i in range(2):
+        out = tmp_path / f"result{i}"
+        run(Options(source, out, tmp_path / "shared.snpanon", delimiter=";", bypass_model=True,
+                    connectivity_profile=profile))
+        tables = exported_codes(out)
+        p, q, r = [row["prodsource"] for row in tables["prodsource_sp"]]
+        assert [row["bomnum"] for row in tables["optimizer_bom"]] == [r, p, q]
+        assert tables["optimizer_production"] == [{"bomnum": q, "cost": "17"}, {"bomnum": p, "cost": "18"}]
+        assert tables["extra"] == [{"BOMNUM": p, "ProdSource": q}]
+        assert len({p, q, r}) == 3
+        assert {p, q, r}.isdisjoint({"001", "1001", "SYN", *(row["item"] for row in tables["prodsource_sp"])})
+    assert (tmp_path / "result0/dump.sql").read_bytes() == (tmp_path / "result1/dump.sql").read_bytes()
+
+
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1", "builtin:optimizer-v2"])
+def test_snp_and_optimizer_resources_share_codes_but_not_measures(tmp_path, profile):
+    source = make_source(tmp_path, "csv", [["res"], ["001"], [1001], ["SYN_R"]], "res")
+    make_source(tmp_path, "csv", [["res", "loc"], ["SYN_R", "SYN_R"]], "capacity_view_sp")
+    make_source(tmp_path, "xlsx", [["resource", "product"], [1001, 1001], ["001", "001"]], "optimizer_production")
+    make_source(tmp_path, "csv", [["resource"], ["SYN_R"], [1001]], "optimizer_storage")
+    make_source(tmp_path, "csv", [["resource"], ["001"], ["SYN_R"]], "optimizer_transportation")
+    measures = ["resource_period", "resource_consumption_per_unit", "resource_consumption_operation"]
+    make_source(tmp_path, "csv", [["RESOURCE", *measures], [1001, 1001, "1.25", "0.37"]], "sp_heuristic_marking")
+    out = tmp_path / "out"
+    run(Options(source, out, tmp_path / "res.snpanon", delimiter=";", bypass_model=True,
+                connectivity_profile=profile))
+    data = exported_codes(out)
+    a, b, c = [row["res"] for row in data["res"]]
+    assert len({a, b, c}) == 3 and all(code.startswith("res_") for code in (a, b, c))
+    assert [r["resource"] for r in data["optimizer_production"]] == [b, a]
+    assert [r["resource"] for r in data["optimizer_storage"]] == [c, b]
+    assert [r["resource"] for r in data["optimizer_transportation"]] == [a, c]
+    assert data["capacity_view_sp"][0]["res"] == c != data["capacity_view_sp"][0]["loc"]
+    assert data["optimizer_production"][0]["product"] != b
+    marking, = data["sp_heuristic_marking"]
+    assert marking["RESOURCE"] == b
+    assert [marking[name] for name in measures] == ["1001", "1.25", "0.37"]
+
+
+def test_all_model_fields_use_their_correct_dictionaries():
+    model = Model()
+    for table, entry in model.tables.items():
+        for field in entry["fields"]:
+            if field["name"] in {"mot", "transport_type"}:
+                assert model.root(table, field["name"]) == ("mot", "mot"), table
+            if field["name"] in {"loc_from", "loc_to"}:
+                assert model.root(table, field["name"]) == ("loc", "loc"), table
+            if field["name"] in {"product", "item", "comp"}:
+                assert model.root(table, field["name"]) == ("item", "item"), table
+            if field["name"] in {"client", "dmdstream"}:
+                assert model.root(table, field["name"]) == ("demand_stream", "dmdstream"), table
+            if field["name"] in {"prodsource", "bomnum"}:
+                assert model.root(table, field["name"]) == ("prodsource_sp", "prodsource"), table
+            if field["name"] in {"res", "resource"}:
+                assert model.root(table, field["name"]) == ("res", "res"), table
+
+
+def test_reference_model_transport_does_not_use_unit_dictionary(tmp_path):
+    source = tmp_path / "transport.sql"
+    source.write_text("""
+        CREATE TABLE public.mot(mot text);
+        CREATE TABLE public.adjusted_distr_receipts(mot text);
+        CREATE TABLE public.optimizer_transportation(transport_type text);
+        CREATE TABLE public.uom(uom text);
+        INSERT INTO public.mot VALUES ('AIR'), ('KG');
+        INSERT INTO public.adjusted_distr_receipts VALUES ('KG'), ('AIR');
+        INSERT INTO public.optimizer_transportation VALUES ('KG');
+        INSERT INTO public.uom VALUES ('KG');
+    """, encoding="utf-8")
+    out = tmp_path / "model-out"
+    run(Options(source, out, tmp_path / "test.snpanon"))
+    tables = exported_codes(out)
+    code = tables["mot"][1]["mot"]
+    assert code == tables["adjusted_distr_receipts"][0]["mot"] == tables["optimizer_transportation"][0]["transport_type"]
+    assert code != tables["uom"][0]["uom"] == "KG"
+
+
+@pytest.mark.parametrize("profile", [None, "builtin:snp-v1"])
+def test_shared_codes_across_partial_imports_and_unknown_tables(tmp_path, profile):
+    source = make_source(tmp_path, "csv", [
+        ["locfr", "locto", "item", "qty"], ["002", "1001", "1001", 42],
+        ["1001", "2", "002", 17]], table="distribution_demand")
+    make_source(tmp_path, "xlsx", [["LoC", "COMP", "locTO"], [1001, "002", "002"],
+                                   ["002", 1001, 1001]], table="extra")
+    project = tmp_path / "codes.snpanon"
+    first = tmp_path / "first"
+    run(Options(source, first, project, bypass_model=True, connectivity_profile=profile))
+    tables = exported_codes(first)
+    a, b = tables["distribution_demand"]
+    c, d = tables["extra"]
+    assert a["locto"] == b["locfr"] == c["LoC"] == d["locTO"]
+    assert a["locfr"] == c["locTO"] == d["LoC"] != b["locto"]
+    assert a["item"] == d["COMP"] and b["item"] == c["COMP"]
+    assert len({a["locfr"], a["locto"], b["locto"], a["item"], b["item"]}) == 5
+    assert a["qty"] == "42" and b["qty"] == "17"
+    make_source(tmp_path, "csv", [["loc"], ["1001"], ["002"]], table="loc")
+    make_source(tmp_path, "csv", [["item"], ["002"], ["1001"]], table="item")
+    second = tmp_path / "second"
+    run(Options(source, second, project, bypass_model=True, connectivity_profile=profile, delimiter=";"))
+    result = exported_codes(second)
+    assert result["distribution_demand"] == [a, b]
+    assert result["extra"] == [c, d]
+    assert result["loc"] == [{"loc": a["locto"]}, {"loc": a["locfr"]}]
+    assert result["item"] == [{"item": b["item"]}, {"item": a["item"]}]
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+def test_sql_shared_codes_fit_shortest_column_and_keep_measures(tmp_path, bypass):
+    path = tmp_path / "codes.sql"
+    path.write_text("""
+        CREATE TABLE public.source_a (loc text, item bigint, qty numeric);
+        CREATE TABLE public.source_b (locto varchar(5), locfr text, comp numeric);
+        INSERT INTO public.source_a VALUES ('SYN_A', 7300019, 7300019);
+        INSERT INTO public.source_b VALUES ('SYN_B', 'SYN_A', 7300019.00);
+        INSERT INTO public.source_b VALUES ('SYN_A', 'SYN_B', 7300020);
+    """, encoding="utf-8")
+    out = tmp_path / "out"
+    run(Options(path, out, tmp_path / "test.snpanon", bypass_model=bypass))
+    result = exported_codes(out)
+    a, = result["source_a"]
+    b, c = result["source_b"]
+    assert a["loc"] == b["locfr"] == c["locto"] != b["locto"]
+    assert b["locto"] == c["locfr"]
+    assert a["item"] == b["comp"] != c["comp"]
+    assert a["item"] != a["qty"] == "7300019"
+
+
+def test_old_master_wins_over_conflicting_column_map(tmp_path):
+    from anonymizer.mapping import Project
+
+    path = tmp_path / "legacy.snpanon"
+    project = Project(path, "food")
+    try:
+        for domain, prefix in [("loc.loc", "loc"), ("extra.locfr", "locfr"),
+                               ("demand_stream.dmdstream", "dmdstream"), ("extra.client", "client"),
+                               ("extra.product", "product"),
+                               ("item.item", "item"), ("extra.comp", "comp")]:
+            project.pseudonym("generic:public:" + domain, "SYN_A", text_prefix=prefix, avoid_original=True)
+    finally:
+        project.finish(True)
+    src = make_source(tmp_path, "csv", [["locfr", "comp", "product", "client"], ["SYN_B"] * 4, ["SYN_A"] * 4], "extra")
+    out = tmp_path / "out"
+    run(Options(src, out, path, industry="food", bypass_model=True))
+    assert exported_codes(out)["extra"] == [
+        {"locfr": "loc_000002", "comp": "item_000002", "product": "item_000002", "client": "dmdstream_000002"},
+        {"locfr": "loc_000001", "comp": "item_000001", "product": "item_000001", "client": "dmdstream_000001"}]

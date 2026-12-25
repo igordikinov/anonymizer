@@ -11,7 +11,7 @@ from .connectivity import _state, domain_value
 from .integrity_diagnostics import enrich_results, summary_message
 from .errors import AnonymizerError, Cancelled
 from .export_readback import read_csv_output, read_sql_output, MAX_RECORD
-from .metadata import SYSTEM
+from .metadata import CODE_GROUPS, SYSTEM
 from .validation import validate_value
 
 MAX_METADATA = 16 * 1024**2
@@ -194,7 +194,11 @@ class IntegrityVerifier:
                         source_changed |= (before == "") != (after == "")
                     must_preserve = field["type"] in {"DATE", "DATE_TIME", "TIME", "BOOLEAN"} or column in {"datasetid", "period"}
                     if field["type"] in {"NUMBER", "INTEGER"} and not assigned:
-                        must_preserve |= bool(self.contract.profile is not None or self.store.bypass_model)
+                        if column.casefold() in CODE_GROUPS:
+                            if before is not None and after is not None:
+                                source_changed |= canonical.numeric(before) == canonical.numeric(after)
+                        else:
+                            must_preserve |= bool(self.contract.profile is not None or self.store.bypass_model)
                     source_changed |= must_preserve and before != after
                     source_mismatch += source_changed
             mismatch += row_mismatch

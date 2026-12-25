@@ -147,8 +147,9 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
                           skip_error_tables=options.skip_error_tables)
             store.finish_import()
             store.flush()
+            excluded_schemas = {name[0] for name in store.excluded_tables}
             if options.schemas:
-                present = {name[0] for name in store.tables}
+                present = {name[0] for name in store.tables} | excluded_schemas
                 if set(options.schemas) - present:
                     raise AnonymizerError("Указанная схема отсутствует во входных данных.")
                 store.tables = {name: table for name, table in store.tables.items() if name[0] in options.schemas}
@@ -157,7 +158,11 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
             # чтобы причина оставалась в журнале даже при фатальном исходе.
             for table, reason in store.dropped_tables:
                 log.add("error", "import", "table_skipped", table, reason)
+            for (schema, table), reason in store.excluded_tables.items():
+                log.add("info", "import", "table_excluded", f"{schema}.{table}", reason)
             if not store.tables or not store.count:
+                if not store.tables and store.excluded_tables and not store.dropped_tables:
+                    raise AnonymizerError("После исключения таблиц по имени не осталось таблиц для обезличивания.")
                 if store.dropped_tables:
                     raise AnonymizerError("Все таблицы пропущены из-за ошибок; выдавать нечего.")
                 raise AnonymizerError("Не найдены строки таблиц для обезличивания.")
@@ -203,7 +208,8 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
             schema_names = {s: project.pseudonym("schema", s, label=None) for s in sorted({n[0] for n in store.tables})}
             schema_names = {s: "snp_" + value.lower() for s, value in schema_names.items()}
             public_namespaces = dict(schema_names)
-            for index, schema in enumerate(sorted({name[0] for name in store.declarations} - set(schema_names)), start=1):
+            omitted_schemas = ({name[0] for name in store.declarations} | excluded_schemas) - set(schema_names)
+            for index, schema in enumerate(sorted(omitted_schemas), start=1):
                 public_namespaces[schema] = f"excluded_namespace_{index:06d}"
             for skipped in skipped_entries:
                 if "." in skipped["table"]:
@@ -212,6 +218,9 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
                 for original, alias in public_namespaces.items():
                     skipped["reason"] = re.sub(r"(?<![A-Za-z_0-9$])" + re.escape(original) + r"\.",
                                                alias + ".", skipped["reason"])
+            for (schema, table), reason in store.excluded_tables.items():
+                skipped_entries.append({"table": f"{public_namespaces[schema]}.{table}",
+                                        "stage": "import", "reason": reason})
             validator = Validator(store, transformer)
             integrity = IntegrityVerifier(store, contract, check=check,
                                           progress=lambda amount, message: progress("verify_exports", amount, message))

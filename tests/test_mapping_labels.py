@@ -54,25 +54,21 @@ def resources(schema="public", tables=RESOURCE_TABLES, values=("SYN_A", "SYN_B")
     return [(schema, table, "resource", values) for table in tables]
 
 
-def test_split_resource_domains_are_readable_without_changing_project(tmp_path):
+def test_shared_resource_domain_lists_all_members_without_changing_project(tmp_path):
     with project_for(tmp_path, tmp_path / "private.snpanon", resources()) as project:
         raw = list(project.iter_mapping())
         before_settings = project.db.execute("SELECT * FROM settings ORDER BY name").fetchall()
         before_bindings = project.db.execute("SELECT * FROM connectivity_bindings ORDER BY node").fetchall()
         shown = list(iter_mapping_rows(project))
         keys = {row[0] for row in raw}
-        assert len(keys) == 3 and LEGACY_RESOURCE_KEY not in keys
+        assert len(keys) == 1 and LEGACY_RESOURCE_KEY not in keys
         assert {(old, new) for _, old, new in shown} == {(old, new) for _, old, new in raw}
-        assert len(shown) == len(raw) == 6
+        assert len(shown) == len(raw) == 2
         labels = {row[0] for row in shown}
-        assert len(labels) == 3
-        for identifier, table in (("RESOURCE_PROD", "optimizer_production"),
-                                  ("RESOURCE_STOCK", "optimizer_storage"),
-                                  ("RESOURCE_TRANSP", "optimizer_transportation")):
-            label, = [label for label in labels if "(" + identifier + ")" in label]
-            assert "схема public:" in label and table + ".resource" in label
-            assert all(other + ".resource" not in label for other in RESOURCE_TABLES if other != table)
-            assert "connectivity:" not in label and "1d82586f" not in label
+        label, = labels
+        assert "(RESOURCE)" in label and "public" in label
+        assert all(table + ".resource" in label for table in RESOURCE_TABLES)
+        assert "connectivity:" not in label and "1d82586f" not in label
         assert list(project.iter_mapping()) == raw
         assert project.db.execute("SELECT * FROM settings ORDER BY name").fetchall() == before_settings
         assert project.db.execute("SELECT * FROM connectivity_bindings ORDER BY node").fetchall() == before_bindings
@@ -105,7 +101,7 @@ def test_pipeline_excel_keeps_three_columns_text_cells_and_pairs_with_readable_l
             assert all(cell.data_type == "s" for cell in row)
             assert all(cell.alignment.wrap_text for cell in row)
         shown = [tuple(c.value for c in row) for row in data[1:]]
-        assert any("(RESOURCE_PROD)" in label and old == "=1+1" for label, old, _ in shown)
+        assert any("(RESOURCE)" in label and old == "=1+1" for label, old, _ in shown)
         assert {(old, new) for label, old, new in shown if label.startswith("Ресурс")}
         assert {(old, new) for label, old, new in shown if label.startswith("Ресурс")} == {
             (old, new) for domain, old, new in raw if domain.startswith("connectivity:")}
@@ -123,8 +119,8 @@ def test_reopened_subset_keeps_historical_schemas_and_fields(tmp_path):
         assert list(project.iter_mapping()) == raw
         assert {label for label, _, _ in shown} == original_labels
         assert any("схема alpha" in label for label, _, _ in shown)
-        assert len({label for label, _, _ in shown}) == 6
-        assert all(sum(f"{table}.resource" in label for table in RESOURCE_TABLES) == 1 for label, _, _ in shown)
+        assert len({label for label, _, _ in shown}) == 2
+        assert all(sum(f"{table}.resource" in label for table in RESOURCE_TABLES) == 3 for label, _, _ in shown)
 
 
 def test_shared_namespace_lists_full_paths_and_custom_profile_does_not_borrow_builtin_meaning(tmp_path):

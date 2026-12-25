@@ -102,7 +102,11 @@ def test_text_hints_are_opt_in_for_the_canonical_profile_and_equivalent_json(tmp
     modified = copy.deepcopy(profile)
     modified["domains"][0]["prefix"] = "custom"
     assert not input_text_hints(modified)
-    assert not input_text_hints(load_profile("builtin:optimizer-v2"))
+    optimizer = load_profile("builtin:optimizer-v2")
+    assert input_text_hints(optimizer) == {
+        (m["table"], m["column"]) for d in optimizer["domains"] if d["id"] == "LOCATION"
+        for m in d["members"]}
+    assert not input_text_hints(dict(optimizer, version="changed"))
     assert not input_text_hints(None)
 
 

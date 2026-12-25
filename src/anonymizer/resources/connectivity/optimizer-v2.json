@@ -1,7 +1,7 @@
 {
   "format": "snp-anonymizer-connectivity-v1",
   "profile_id": "optimizer-v2",
-  "version": "2",
+  "version": "2.1",
   "namespace_rule": "source_schema",
   "domains": [
     {
@@ -117,35 +117,19 @@
       ]
     },
     {
-      "id": "RESOURCE_PROD",
+      "id": "RESOURCE",
       "kind": "text",
       "equality": "auto",
-      "prefix": "resource_prod",
+      "prefix": "res",
       "members": [
         {
           "table": "optimizer_production",
           "column": "resource"
-        }
-      ]
-    },
-    {
-      "id": "RESOURCE_STOCK",
-      "kind": "text",
-      "equality": "auto",
-      "prefix": "resource_stock",
-      "members": [
+        },
         {
           "table": "optimizer_storage",
           "column": "resource"
-        }
-      ]
-    },
-    {
-      "id": "RESOURCE_TRANSP",
-      "kind": "text",
-      "equality": "auto",
-      "prefix": "resource_transp",
-      "members": [
+        },
         {
           "table": "optimizer_transportation",
           "column": "resource"
@@ -811,7 +795,7 @@
       "predicate": "equality"
     },
     {
-      "id": "roles:RESOURCE_PROD",
+      "id": "roles:RESOURCE",
       "kind": "join",
       "source": {
         "members": [
@@ -821,60 +805,14 @@
               "datasetid",
               "resource"
             ]
-          }
-        ],
-        "projection": "bag"
-      },
-      "target": {
-        "members": [
-          {
-            "table": "optimizer_production",
-            "columns": [
-              "datasetid",
-              "resource"
-            ]
-          }
-        ],
-        "projection": "bag"
-      },
-      "nulls": "sql",
-      "predicate": "equality"
-    },
-    {
-      "id": "roles:RESOURCE_STOCK",
-      "kind": "join",
-      "source": {
-        "members": [
+          },
           {
             "table": "optimizer_storage",
             "columns": [
               "datasetid",
               "resource"
             ]
-          }
-        ],
-        "projection": "bag"
-      },
-      "target": {
-        "members": [
-          {
-            "table": "optimizer_storage",
-            "columns": [
-              "datasetid",
-              "resource"
-            ]
-          }
-        ],
-        "projection": "bag"
-      },
-      "nulls": "sql",
-      "predicate": "equality"
-    },
-    {
-      "id": "roles:RESOURCE_TRANSP",
-      "kind": "join",
-      "source": {
-        "members": [
+          },
           {
             "table": "optimizer_transportation",
             "columns": [
@@ -887,6 +825,20 @@
       },
       "target": {
         "members": [
+          {
+            "table": "optimizer_production",
+            "columns": [
+              "datasetid",
+              "resource"
+            ]
+          },
+          {
+            "table": "optimizer_storage",
+            "columns": [
+              "datasetid",
+              "resource"
+            ]
+          },
           {
             "table": "optimizer_transportation",
             "columns": [
@@ -1020,12 +972,8 @@
     "key:optimizer_storage",
     "key:optimizer_transportation",
     "key:optimizer_bom",
-    "domain:RESOURCE_PROD",
-    "roles:RESOURCE_PROD",
-    "domain:RESOURCE_STOCK",
-    "roles:RESOURCE_STOCK",
-    "domain:RESOURCE_TRANSP",
-    "roles:RESOURCE_TRANSP"
+    "domain:RESOURCE",
+    "roles:RESOURCE"
   ],
   "missing_target_policy": "not_checked"
 }

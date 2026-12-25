@@ -129,12 +129,13 @@ def test_builtin_optimizer_preserves_network_domains_measures_and_extra_columns(
     assert routes[0] == routes[4]  # multiplicity remains, even when rows are identical
     assert procurement[0]["supplier"] == loc_b
     assert production[0]["bomnum"] == bom[0]["bomnum"]
-    assert len({production[0]["resource"], routes[0]["resource"], storage[0]["resource"]}) == 3
-    assert production[0]["resource"].startswith("resource_prod_")
-    assert storage[0]["resource"].startswith("resource_stock_")
-    assert routes[0]["resource"].startswith("resource_transp_")
+    assert production[0]["resource"] == routes[0]["resource"] == storage[0]["resource"]
+    assert production[0]["resource"].startswith("res_")
     assert len({loc_a, demand[0]["product"], production[0]["resource"], bom[0]["bomnum"],
-                demand[0]["client"], routes[0]["transport_type"], storage[0]["resource"], routes[0]["resource"]}) == 8
+                demand[0]["client"], routes[0]["transport_type"]}) == 6
+    resource_counts = Counter(row["datasetid"] for table, rows in source_tables.items()
+                              for row in rows if "resource" in row)
+    assert check(report, "roles:RESOURCE")["before_count"] == sum(n * n for n in resource_counts.values())
     assert demand[0]["quantity"] == "10.000000000000000001"
     assert production[0]["quantity"] == "1234567890.123456789" and routes[0]["duration"] == "2.5"
     assert "extra_note" in demand[0] and demand[0]["extra_note"] != "SYN_EXTRA"
