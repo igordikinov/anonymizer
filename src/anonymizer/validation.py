@@ -137,12 +137,13 @@ class Validator:
                 continue
             validate_value(name[1], f, before)
             validate_value(name[1], f, after)
-            if self.transform.rule(name[1], f, name[0]) == "preserve":
+            rule = self.transform.rule(name[1], f, name[0])
+            if rule == "preserve":
                 source_preserved.append(before)
                 output_preserved.append(after)
                 if before != after:
                     raise AnonymizerError("Изменено сохраняемое количество, цена или дата.")
-            elif self.transform.rule(name[1], f, name[0]) == "json" and before is not None:
+            elif rule == "json" and before is not None:
                 source_preserved.append(json_data.signature(json_data.load(before)))
                 output_preserved.append(json_data.signature(json_data.load(after)))
                 if source_preserved[-1] != output_preserved[-1]:

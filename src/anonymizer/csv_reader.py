@@ -104,7 +104,9 @@ def _read_csv_file(store, check, entry, file, encoding, delimiter, manifest, pat
         sep = "," if manifest else delimiter
         if not sep:
             try:
-                sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+                # Sniffer can miss a quoted final field before CRLF.
+                # Normalize only the sample, never the values read below.
+                sep = csv.Sniffer().sniff(sample.replace("\r\n", "\n"), delimiters=",;\t|").delimiter
             except csv.Error:
                 raise AnonymizerError(f"CSV {entry['table']}: не удалось определить разделитель; выберите его вручную.")
         bounded = _BoundedRecordLines(stream, check, entry["table"]) if store.bypass_model else None

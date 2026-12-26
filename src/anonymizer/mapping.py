@@ -465,8 +465,21 @@ class Transformer:
                         key = schema, group
                         self.code_lengths[key] = min(length, self.code_lengths.get(key, length))
         self.changed = 0
+        # The schema is frozen when the transformer is constructed. Keep
+        # exactly one rule per catalogued field, never cache row values here.
+        self._rules = {}
+        if store and project is not None:  # prevalidation must catch errors per table
+            for (schema, table), data in store.tables.items():
+                for field in data["fields"]:
+                    self._rules[schema, table, field["name"]] = (field, self._rule(table, field, schema))
 
     def rule(self, table, field, schema=None):
+        cached = self._rules.get((schema, table, field["name"]))
+        if cached and cached[0] is field:
+            return cached[1]
+        return self._rule(table, field, schema)
+
+    def _rule(self, table, field, schema):
         col = field["name"]
         if col == "sys_id":
             return "clear"

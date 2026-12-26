@@ -269,6 +269,33 @@ def _literal(group):
     return token.value
 
 
+# Only the canonical one-line subset without escapes can bypass the lexer.
+# Do not advance until the entire tuple and delimiter have been recognized.
+_SIMPLE_VALUE = re.compile(r"(?:E'([^'\\\r\n]*)'|NULL)([,)])")
+
+
+def _simple_tuple(reader, width):
+    if not width or width > MAX_COLUMNS or reader.peek(2) != "\n(":
+        return None
+    buf = reader.buf
+    start = pos = reader.pos + 2
+    values = []
+    for index in range(width):
+        match = _SIMPLE_VALUE.match(buf, pos)
+        if not match or match[2] != (")" if index == width - 1 else ","):
+            return None
+        values.append(match[1])
+        pos = match.end()
+    if pos >= len(buf) or buf[pos] not in ",;":
+        return None
+    # The slow path enforces the exact serialized token and row budgets.
+    if (pos - start) * 4 + width * 128 > MAX_RECORD or pos - start > MAX_FIELD:
+        return None
+    reader.pos = pos + 1
+    reader.line += 1
+    return values, buf[pos]
+
+
 def read_sql_output(path, tables, schema_names, emit, *, inserts=False, check=lambda: None):
     catalogue = _catalogue(tables, schema_names)
     if Path(path).is_symlink():
@@ -348,7 +375,7 @@ def read_sql_output(path, tables, schema_names, emit, *, inserts=False, check=la
                     raw = line.rstrip("\r\n").split("\t")
                     if len(raw) != len(columns):
                         _fail()
-                    emit(name, [None if value == r"\N" else decode_escape(value) for value in raw])
+                    emit(name, [None if value == r"\N" else decode_escape(value) if "\\" in value else value for value in raw])
             elif token.is_("INSERT") and inserts and begun:
                 expect(lex, "INTO")
                 published = qualified(lex)
@@ -359,8 +386,18 @@ def read_sql_output(path, tables, schema_names, emit, *, inserts=False, check=la
                 columns = _columns(lex)
                 if columns != [f["name"] for f in fields if f["name"] != "sys_id"]:
                     _fail()
+                sys_index = next((i for i, f in enumerate(fields) if f["name"] == "sys_id"), None)
                 expect(lex, "VALUES")
                 while True:
+                    simple = _simple_tuple(reader, len(columns)) if lex.saved is None else None
+                    if simple is not None:
+                        values, delimiter = simple
+                        if len(fields) != len(columns):
+                            values.insert(sys_index, None)
+                        emit(name, values)
+                        if delimiter == ";":
+                            break
+                        continue
                     values = [_literal(group) for group in _groups(lex)]
                     if len(values) != len(columns):
                         _fail()

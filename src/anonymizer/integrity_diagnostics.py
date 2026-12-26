@@ -174,7 +174,7 @@ def summary_message(result):
     return text
 
 
-def missing_only_coverage(result, contract):
+def missing_only_coverage(result, contract, formats=("csv", "dump", "inserts")):
     """Only a known absence may relax the full-coverage publication gate."""
     if (not contract or not contract.profile or contract.profile.get("missing_target_policy") == "block"
             or result.get("integrity_status") != "NOT_CHECKED" or result.get("error_code")
@@ -184,7 +184,7 @@ def missing_only_coverage(result, contract):
     if any(c.get("status") == "FAIL" for c in checks):
         return False
     by_id = {c["id"]: c for c in checks}
-    if any(by_id.get("export:" + artifact, {}).get("status") != "PASS" for artifact in ("csv", "dump", "inserts")):
+    if any(by_id.get("export:" + artifact, {}).get("status") != "PASS" for artifact in formats):
         return False
     required = set(result["coverage"]["required"])
     required.update(c["id"] for c in checks if c.get("required"))

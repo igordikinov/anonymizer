@@ -409,3 +409,16 @@ def test_missing_details_are_complete_and_metadata_limit_remains_fatal(tmp_path,
         run(options(tmp_path, source, output=tmp_path / "limited", project=tmp_path / "limited.snpanon", connectivity_profile=profile))
     result = diagnostic(tmp_path / "limited", error.value)
     assert result["error_code"] == "CHECK_INCOMPLETE"
+
+
+def test_parallel_partial_profile_without_csv(tmp_path, monkeypatch):
+    from anonymizer import integrity
+
+    monkeypatch.setattr(integrity, "PARALLEL_ROWS", 1)
+    source = write_dataset(tmp_path / "source", kind="csv", rows=partial_dataset())
+    report = run(options(tmp_path, source, formats=("dump", "inserts")))
+    assert report["dataset_published"] and report["publication_mode"] == "UNVERIFIED_INTEGRITY"
+    assert report["integrity_status"] == "NOT_CHECKED" and len(report["coverage"]["required"]) == 66
+    assert {c["id"] for c in report["checks"] if c["kind"] == "export" and c["status"] == "PASS"} == {
+        "export:dump", "export:inserts"}
+    assert report["coverage"]["checked"] > 0 and not (tmp_path / "out" / "csv").exists()

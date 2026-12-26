@@ -26,15 +26,27 @@ def csv_value(value, empty_null=False):
     return "\\" + value if value.startswith("\\") else value
 
 
+FORMATS = ("csv", "dump", "inserts")
+
+
 class Exporter:
-    def __init__(self, directory, tables, schema_names):
+    def __init__(self, directory, tables, schema_names, formats=FORMATS):
         self.directory, self.tables, self.schema_names = directory, tables, schema_names
-        (directory / "csv").mkdir()
-        self.dump = (directory / "dump.sql").open("w", encoding="utf-8", newline="\n")
-        self.inserts = (directory / "inserts.sql").open("w", encoding="utf-8", newline="\n")
+        self.formats = formats
+        self.csv_stream = self.dump = self.inserts = None
+        if "csv" in formats:
+            (directory / "csv").mkdir()
+        if "dump" in formats:
+            self.dump = (directory / "dump.sql").open("w", encoding="utf-8", newline="\n")
+        if "inserts" in formats:
+            self.inserts = (directory / "inserts.sql").open("w", encoding="utf-8", newline="\n")
         self.manifest = {"format": "snp-anonymizer-csv-v2", "encoding": "utf-8", "delimiter": ",", "null": r"\N", "leading_backslash": "doubled", "tables": []}
-        self.dump.write("-- SNP Anonymizer: standalone table/data dump\nSET standard_conforming_strings = on;\nBEGIN;\n")
-        self.inserts.write("-- SNP Anonymizer: data only; target tables must exist\nSET standard_conforming_strings = on;\nBEGIN;\n")
+        if self.dump:
+            self.dump.write("-- SNP Anonymizer: standalone table/data dump\nSET standard_conforming_strings = on;\nBEGIN;\n")
+        if self.inserts:
+            self.inserts.write("-- SNP Anonymizer: data only; target tables must exist\nSET standard_conforming_strings = on;\nBEGIN;\n")
+        if not self.dump:
+            return
         for schema in schema_names.values():
             self.dump.write(f"CREATE SCHEMA IF NOT EXISTS {quote(schema)};\n")
         for name, table in tables.items():
@@ -63,7 +75,11 @@ class Exporter:
         # lets their identity/default assign it rather than inserting NULL.
         self.insert_indexes = [index for index, field in enumerate(fields) if field["name"] != "sys_id"]
         self.insert_columns = ", ".join(quote(fields[index]["name"]) for index in self.insert_indexes)
-        self.dump.write(f"COPY {self.full} ({self.columns}) FROM stdin;\n")
+        if self.dump:
+            self.dump.write(f"COPY {self.full} ({self.columns}) FROM stdin;\n")
+        self.chunk, self.chunk_size = [], 0
+        if "csv" not in self.formats:
+            return
         sub = self.directory / "csv" / schema
         sub.mkdir(exist_ok=True)
         csv_path = sub / f"{table_name}.csv"
@@ -94,14 +110,17 @@ class Exporter:
         if keys:
             entry["key_groups"] = keys
         self.manifest["tables"].append(entry)
-        self.chunk, self.chunk_size = [], 0
 
     def row(self, row):
-        self.dump.write("\t".join(copy_value(v) for v in row) + "\n")
-        self.csv_writer.writerow([csv_value(v, empty_null) for v, empty_null in zip(row, self.csv_empty_null, strict=True)])
+        if self.dump:
+            self.dump.write("\t".join(copy_value(v) for v in row) + "\n")
+        if self.csv_stream:
+            self.csv_writer.writerow([csv_value(v, empty_null) for v, empty_null in zip(row, self.csv_empty_null, strict=True)])
+        if not self.inserts:
+            return
         text = "(" + ",".join(sql_value(row[index]) for index in self.insert_indexes) + ")"
         self.chunk.append(text)
-        self.chunk_size += len(text)
+        self.chunk_size += len(text.encode("utf-8"))
         if len(self.chunk) >= 500 or self.chunk_size >= 1024 * 1024:
             self.flush_inserts()
 
@@ -111,17 +130,23 @@ class Exporter:
             self.chunk, self.chunk_size = [], 0
 
     def end(self):
-        self.dump.write("\\.\n")
+        if self.dump:
+            self.dump.write("\\.\n")
         self.flush_inserts()
-        self.csv_stream.close()
-        self.csv_stream = None
-
-    def close(self, success):
-        if success:
-            self.dump.write("COMMIT;\n")
-            self.inserts.write("COMMIT;\n")
-            (self.directory / "csv/manifest.json").write_text(json.dumps(self.manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         if self.csv_stream:
             self.csv_stream.close()
-        self.dump.close()
-        self.inserts.close()
+            self.csv_stream = None
+
+    def close(self, success):
+        try:
+            if success:
+                for stream in (self.dump, self.inserts):
+                    if stream:
+                        stream.write("COMMIT;\n")
+                if "csv" in self.formats:
+                    (self.directory / "csv/manifest.json").write_text(
+                        json.dumps(self.manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        finally:
+            for stream in (self.csv_stream, self.dump, self.inserts):
+                if stream:
+                    stream.close()

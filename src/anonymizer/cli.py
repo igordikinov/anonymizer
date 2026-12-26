@@ -6,12 +6,15 @@ from pathlib import Path
 
 from .errors import AnonymizerError
 from .mapping import INDUSTRIES
+from .exporters import FORMATS
 from .pipeline import Options, PgOptions, run
 from .runlog import RunLog
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="SNP Anonymizer — автономное обезличивание данных")
+    parser.add_argument("--formats", nargs="+", choices=FORMATS, default=FORMATS,
+                        help="Форматы выдачи через пробел. По умолчанию csv dump inserts. Для PostgreSQL нужен dump.")
     parser.add_argument("--input", type=Path, help="SQL/XLSX-файл, ZIP-архив или папка CSV/XLSX")
     parser.add_argument("--output", type=Path, help="Новая папка результата")
     parser.add_argument("--project", type=Path, help="Локальный файл соответствий .snpanon")
@@ -55,6 +58,8 @@ def main(argv=None):
         parser.error("Для CLI обязательны --input, --output и --project")
     pg = None
     if args.pg_host:
+        if "dump" not in args.formats:
+            parser.error("Для PostgreSQL укажите dump в --formats")
         if not args.pg_db or not args.pg_user:
             parser.error("Для загрузки в PostgreSQL обязательны --pg-db и --pg-user")
         password = args.pg_password if args.pg_password is not None else getpass.getpass(f"Пароль PostgreSQL для {args.pg_user}@{args.pg_host}: ")
@@ -67,7 +72,7 @@ def main(argv=None):
                              "\t" if args.delimiter == "tab" else args.delimiter, tuple(args.schema), args.csv_schema, pg,
                              args.mapping_xlsx, args.mapping_xlsx_overwrite, runlog,
                              args.skip_error_tables, args.bypass_model,
-                             connectivity_profile=args.connectivity_profile, require_integrity=args.require_integrity))
+                             connectivity_profile=args.connectivity_profile, require_integrity=args.require_integrity, formats=tuple(args.formats)))
         if args.log_csv:
             _write_log(runlog, args.log_csv)
         summary = {"tables": report["tables"], "rows": report["rows"], "output": str(args.output)}

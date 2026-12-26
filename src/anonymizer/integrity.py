@@ -4,16 +4,24 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
-from contextlib import contextmanager
+import multiprocessing as mp
+import sys
+from pathlib import Path
+from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import closing, contextmanager
 
 from . import canonical
 from .connectivity import _state, domain_value
 from .integrity_diagnostics import enrich_results, summary_message
 from .errors import AnonymizerError, Cancelled
+from .exporters import FORMATS
 from .export_readback import read_csv_output, read_sql_output, MAX_RECORD
 from .metadata import CODE_GROUPS, SYSTEM
 from .validation import validate_value
 
+PARALLEL_ROWS = 10000
+LABELS = {"csv": "CSV", "dump": "COPY", "inserts": "INSERT"}
 MAX_METADATA = 16 * 1024**2
 
 
@@ -42,7 +50,7 @@ def _check_result(descriptor, kind):
 
 class IntegrityVerifier:
     """Private SQLite sidecar; ownership of the Store connection stays outside."""
-    def __init__(self, store, contract, check=lambda: None, progress=lambda amount, message: None):
+    def __init__(self, store, contract, check=lambda: None, progress=lambda amount, message: None, *, batch=False):
         self.store, self.contract, self.check, self.db = store, contract, check, store.db
         self.tables = store.tables
         self.ordinals = {name: 0 for name in self.tables}
@@ -56,10 +64,15 @@ class IntegrityVerifier:
         self.db.executescript("""
             PRAGMA temp_store=FILE;
             CREATE TABLE integrity_rows(tid INTEGER NOT NULL, ordinal INTEGER NOT NULL,
-                rid INTEGER NOT NULL UNIQUE, old TEXT NOT NULL, planned TEXT NOT NULL, actual TEXT,
+                rid INTEGER NOT NULL UNIQUE, planned TEXT NOT NULL,
                 PRIMARY KEY(tid,ordinal)) WITHOUT ROWID;
             CREATE INDEX integrity_tid_rid ON integrity_rows(tid,rid);
         """)
+        self.batch = batch
+        self.pending = []
+        self.pending_bytes = 0
+        self.policies = {name: [_policy(store, contract, name, f) for f in table["fields"]]
+                         for name, table in self.tables.items()}
         self.checks = []
         self._progress_error = None
         self.progress = progress
@@ -73,20 +86,25 @@ class IntegrityVerifier:
         self.check()
         table = self.tables[name]
         fields = table["fields"]
-        # A transformer may mutate its argument in-place. Only the private
-        # input spool, never that argument or the planned result, is the oracle.
-        source = self.db.execute("SELECT body FROM rows WHERE id=? AND tid=?", (row_id, table["id"])).fetchone()
-        if source is None:
-            raise AnonymizerError("CHECK_INCOMPLETE: исходная строка проверки отсутствует.")
-        old = json.loads(source[0])
-        if len(old) != len(fields) or len(new) != len(fields):
+        # Never use the caller's old row as the source oracle. Read it
+        # directly from the immutable rows spool during each comparison.
+        if len(new) != len(fields):
             raise AnonymizerError("CHECK_INCOMPLETE: неправильная ширина строки проверки.")
-        encoded_old, encoded_new = _json(old), _json(new)
-        if max(len(encoded_old.encode("utf-8")), len(encoded_new.encode("utf-8"))) > MAX_RECORD:
+        encoded = _json(new)
+        size = len(encoded.encode("utf-8"))
+        if size > MAX_RECORD:
             raise AnonymizerError("CHECK_INCOMPLETE: превышен лимит строки проверки.")
         self.ordinals[name] += 1
-        self.db.execute("INSERT INTO integrity_rows(tid,ordinal,rid,old,planned) VALUES (?,?,?,?,?)",
-                        (self.tables[name]["id"], self.ordinals[name], row_id, encoded_old, encoded_new))
+        self.pending.append((table["id"], self.ordinals[name], row_id, encoded))
+        self.pending_bytes += 128 + size * 4
+        if not self.batch or self.pending_bytes >= 1024 * 1024 or len(self.pending) >= 1000:
+            self._flush()
+
+    def _flush(self):
+        if self.pending:
+            self.db.executemany("INSERT INTO integrity_rows(tid,ordinal,rid,planned) VALUES (?,?,?,?)", self.pending)
+            self.pending.clear()
+            self.pending_bytes = 0
 
     @contextmanager
     def _progress(self):
@@ -107,26 +125,33 @@ class IntegrityVerifier:
         finally:
             self.db.set_progress_handler(None, 0)
 
-    def verify(self, directory, schema_names):
-        total = 3 + len(self.contract.domains) + len(self.contract.relations) + len(self.contract.keys)
-        completed = 0
+    def verify(self, directory, schema_names, formats=FORMATS):
+        if not formats or set(formats) - set(FORMATS):
+            raise AnonymizerError("Не выбраны допустимые форматы выгрузки.")
+        self._flush()
+        total = len(formats) + len(self.contract.domains) + len(self.contract.relations) + len(self.contract.keys)
+        expected = max(sum(self.ordinals.values()), 1)
+        path = self.db.execute("PRAGMA database_list").fetchone()[2]
         with self._progress():
-            readers = (
-                ("csv", "CSV", lambda emit: read_csv_output(directory / "csv", self.tables, schema_names, emit, self.check)),
-                ("dump", "COPY", lambda emit: read_sql_output(directory / "dump.sql", self.tables, schema_names, emit, check=self.check)),
-                ("inserts", "INSERT", lambda emit: read_sql_output(directory / "inserts.sql", self.tables, schema_names, emit, inserts=True, check=self.check)),
-            )
-            for artifact, label, reader in readers:
-                self._notify(completed / total, f"Сверка экспорта {label}")
-                expected = max(sum(self.ordinals.values()), 1)
+            if len(formats) > 1 and expected >= PARALLEL_ROWS and path and _can_spawn():
+                self.db.commit()  # only the private staging spool, never the project
+                try:
+                    self._parallel(Path(path).as_uri() + "?mode=ro", directory, schema_names, formats, expected, total)
+                except BrokenProcessPool:
+                    raise AnonymizerError("CHECK_INCOMPLETE: процесс проверки выгрузки остановлен.") from None
+            else:
+                for index, artifact in enumerate(formats):
+                    label = LABELS[artifact]
+                    self._notify(index / total, f"Сверка экспорта {label}")
 
-                def row_progress(count):
-                    self._notify((completed + min(count / expected, 1)) / total,
-                                 f"Сверка {label}: прочитано строк {count:,}")
+                    def row_progress(count):
+                        self._notify((index + min(count / expected, 1)) / total,
+                                     f"Сверка {label}: прочитано строк {count:,}")
 
-                self._read_artifact(artifact, reader, row_progress)
-                completed += 1
-                self._notify(completed / total, f"Сверка экспорта {label} завершена")
+                    self.checks.append(_read_one(self.db, self.tables, self.ordinals, self.policies,
+                                                 directory, schema_names, artifact, self.check, row_progress))
+                    self._notify((index + 1) / total, f"Сверка экспорта {label} завершена")
+            completed = len(formats)
             if any(item["status"] == "FAIL" for item in self.checks):
                 for kind, descriptors in (("domain", self.contract.domains), ("relation", self.contract.relations), ("key", self.contract.keys)):
                     for descriptor in descriptors:
@@ -146,85 +171,36 @@ class IntegrityVerifier:
             return self._summary()
 
     def _read_artifact(self, artifact, read, progress=lambda count: None):
-        counters = {name: 0 for name in self.tables}
-        mismatch, source_mismatch = 0, 0
-        rows_seen = 0
+        self._flush()
+        self.checks.append(_compare(self.db, self.tables, self.ordinals, self.policies,
+                                    artifact, read, self.check, progress))
 
-        def emit(name, row):
-            nonlocal mismatch, source_mismatch, rows_seen
-            self.check()
-            rows_seen += 1
-            if rows_seen % 1000 == 0:
-                progress(rows_seen)
-            if name not in self.tables:
-                mismatch += 1
-                return
-            table = self.tables[name]
-            counters[name] += 1
-            if len(row) != len(table["fields"]):
-                mismatch += 1
-                return
-            found = self.db.execute("SELECT rid,old,planned FROM integrity_rows WHERE tid=? AND ordinal=?",
-                                    (table["id"], counters[name])).fetchone()
-            if found is None:
-                mismatch += 1
-                return
-            rid, old_body, planned = found
-            encoded = _json(row)
-            if len(encoded.encode("utf-8")) > MAX_RECORD:
-                raise AnonymizerError("CHECK_INCOMPLETE: превышен лимит строки проверки.")
-            row_mismatch = encoded != planned
-            old = json.loads(old_body)
-            for field, before, after in zip(table["fields"], old, row):
-                validate_value(name[1], field, after)
-                column = field["name"]
-                if column == "sys_id" and after is not None:
-                    row_mismatch = True
-                elif column == "change_author" and after != "snp":
-                    row_mismatch = True
-                elif column == "update_date_time" and before != after:
-                    source_mismatch += 1
-                elif column not in SYSTEM:
-                    assigned = (name[0], name[1], column) in self.contract.assignments
-                    # The planned row is only a mapper result, not an oracle for
-                    # source invariants: singleton UNIQUE groups can hide these
-                    # changes even when all three exports match that plan.
-                    source_changed = (before is None) != (after is None)
-                    if field["type"] == "TEXT" and not assigned:
-                        source_changed |= (before == "") != (after == "")
-                    must_preserve = field["type"] in {"DATE", "DATE_TIME", "TIME", "BOOLEAN"} or column in {"datasetid", "period"}
-                    if field["type"] in {"NUMBER", "INTEGER"} and not assigned:
-                        order_number = (column == "ord_num" and not self.store.bypass_model
-                                        and name[1] in {"orders_p", "orders_h"}
-                                        and self.store.root(*name, column)[1:] == ("orders_h", "ord_num"))
-                        if column.casefold() in CODE_GROUPS or order_number:
-                            if before is not None and after is not None:
-                                source_changed |= canonical.numeric(before) == canonical.numeric(after)
-                        else:
-                            must_preserve |= bool(self.contract.profile is not None or self.store.bypass_model)
-                    source_changed |= must_preserve and before != after
-                    source_mismatch += source_changed
-            mismatch += row_mismatch
-            if artifact == "csv":
-                self.db.execute("UPDATE integrity_rows SET actual=? WHERE tid=? AND ordinal=?", (encoded, table["id"], counters[name]))
+    def _parallel(self, uri, directory, schemas, formats, expected, total):
+        # Parse one file here and at most two in isolated interpreters.
+        # Only bounded metadata and counters cross the process boundary.
+        context = mp.get_context("spawn")
+        counters = context.RawArray("q", len(formats) + 1)
+        self._notify(0, "Параллельная сверка экспортов")
+        args = (self.tables, self.ordinals, self.policies, directory, schemas)
 
-        try:
-            read(emit)
-        except Cancelled:
-            raise
-        except (AnonymizerError, UnicodeError, ValueError, TypeError, KeyError, StopIteration, csv.Error):
-            # Actual data is never copied into the diagnostic message.
-            self.checks.append({"id": "export:" + artifact, "kind": "export", "status": "FAIL", "required": True,
-                                "reason": "EXPORT_READBACK_INVALID", "lost": 0, "added": 0})
-            return
-        count_error = sum(abs(counters[name] - self.ordinals[name]) for name in self.tables)
-        expected_error = sum(abs(self.ordinals[name] - table["rows"]) for name, table in self.tables.items())
-        failures = mismatch + source_mismatch + count_error + expected_error
-        self.checks.append({"id": "export:" + artifact, "kind": "export", "status": "FAIL" if failures else "PASS",
-                            "required": True, "unit": "rows", "before_count": sum(self.ordinals.values()), "after_count": sum(counters.values()),
-                            "changed_rows": mismatch, "preserved_value_changes": source_mismatch,
-                            "lost": count_error + expected_error, "added": 0,
-                            **({"reason": "EXPORT_VALUES_CHANGED"} if failures else {})})
+        def report(count):
+            counters[len(formats)] = count
+            done = sum(min(n, expected) for n in counters[1:])
+            self._notify(done / expected / total, f"Сверка экспортов: {done:,} из {expected * len(formats):,} строк")
+
+        with ProcessPoolExecutor(len(formats) - 1, mp_context=context, initializer=_init_worker,
+                                 initargs=(counters,)) as pool:
+            try:
+                tasks = [pool.submit(_worker, uri, args, index, artifact)
+                         for index, artifact in enumerate(formats[:-1], 1)]
+                local = _read_one(self.db, *args, formats[-1], self.check, report)
+                while wait(tasks, timeout=0.1).not_done:
+                    report(expected)
+                self.checks.extend(task.result() for task in tasks)
+                self.checks.append(local)
+            finally:
+                counters[0] = 1
+        self._notify(len(formats) / total, "Сверка экспортов завершена")
 
     def _binding(self, members):
         if not members:
@@ -241,7 +217,11 @@ class IntegrityVerifier:
 
     def _rows(self, name):
         tid = self.tables[name]["id"]
-        for rid, old, actual in self.db.execute("SELECT rid,old,actual FROM integrity_rows WHERE tid=? ORDER BY rid", (tid,)):
+        # Reached only after exact equality and coverage of every selected
+        # export. The verified planned value is identical to each decoded row.
+        for rid, old, actual in self.db.execute(
+                "SELECT v.rid,r.body,v.planned FROM integrity_rows v JOIN rows r ON r.id=v.rid AND r.tid=v.tid "
+                "WHERE v.tid=? ORDER BY v.rid", (tid,)):
             self.check()
             yield rid, json.loads(old), json.loads(actual)
 
@@ -465,3 +445,136 @@ class IntegrityVerifier:
         if len(_json(result).encode("utf-8")) > MAX_METADATA:
             raise AnonymizerError("CHECK_INCOMPLETE: превышен лимит диагностики проверки.")
         return result
+
+def _can_spawn():
+    # Interactive hosts have no importable entry point for spawn.
+    return getattr(sys, "frozen", False) or Path(getattr(sys.modules["__main__"], "__file__", "") or "").is_file()
+
+
+def _init_worker(counters):
+    global _counters
+    _counters = counters
+
+
+def _worker(uri, args, index, artifact):
+    def check():
+        if _counters[0]:
+            raise Cancelled()
+
+    def progress(count):
+        _counters[index] = count
+
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("PRAGMA cache_size=-4096")
+        result = _read_one(db, *args, artifact, check, progress)
+        progress(sum(args[1].values()))
+        return result
+
+
+def _policy(store, contract, name, field):
+    column, kind = field["name"], field["type"]
+    if column in SYSTEM:
+        return None
+    if kind in {"DATE", "DATE_TIME", "TIME", "BOOLEAN"}:
+        return "preserve"
+    if (*name, column) in contract.assignments:
+        return None
+    if kind == "TEXT":
+        return "text"
+    if kind in {"NUMBER", "INTEGER"}:
+        order_number = (column == "ord_num" and not store.bypass_model and name[1] in {"orders_p", "orders_h"}
+                        and store.root(*name, column)[1:] == ("orders_h", "ord_num"))
+        if column.casefold() in CODE_GROUPS or order_number:
+            return "numeric-id"
+        if contract.profile is not None or store.bypass_model:
+            return "preserve"
+    return None
+
+
+def _read_one(db, tables, ordinals, policies, directory, schemas, artifact, check, progress):
+    def read(emit):
+        if artifact == "csv":
+            read_csv_output(directory / "csv", tables, schemas, emit, check)
+        else:
+            read_sql_output(directory / (artifact + ".sql"), tables, schemas, emit,
+                            inserts=artifact == "inserts", check=check)
+
+    return _compare(db, tables, ordinals, policies, artifact, read, check, progress)
+
+
+def _compare(db, tables, ordinals, policies, artifact, read, check, progress):
+    counters = {name: 0 for name in tables}
+    mismatch, source_mismatch = 0, 0
+    rows_seen = 0
+
+    cursor, current = None, None
+
+    def emit(name, row):
+        nonlocal cursor, current, mismatch, source_mismatch, rows_seen
+        check()
+        rows_seen += 1
+        if rows_seen % 1000 == 0:
+            progress(rows_seen)
+        if name not in tables:
+            mismatch += 1
+            return
+        table = tables[name]
+        counters[name] += 1
+        if len(row) != len(table["fields"]):
+            mismatch += 1
+            return
+        if current != name:
+            current = name
+            cursor = db.execute(
+                "SELECT v.ordinal,r.body,v.planned FROM integrity_rows v JOIN rows r ON r.id=v.rid AND r.tid=v.tid "
+                "WHERE v.tid=? AND v.ordinal>=? ORDER BY v.ordinal", (table["id"], counters[name]))
+        found = cursor.fetchone()
+        if found is None or found[0] != counters[name]:
+            mismatch += 1
+            return
+        _, old_body, planned = found
+        if len(old_body.encode("utf-8")) > MAX_RECORD:
+            raise AnonymizerError("CHECK_INCOMPLETE: превышен лимит строки проверки.")
+        encoded = _json(row)
+        if len(encoded.encode("utf-8")) > MAX_RECORD:
+            raise AnonymizerError("CHECK_INCOMPLETE: превышен лимит строки проверки.")
+        row_mismatch = encoded != planned
+        old = json.loads(old_body)
+        if len(old) != len(row):
+            raise AnonymizerError("CHECK_INCOMPLETE: неправильная ширина строки проверки.")
+        for field, before, after, policy in zip(table["fields"], old, row, policies[name]):
+            validate_value(name[1], field, after)
+            column = field["name"]
+            if column == "sys_id" and after is not None:
+                row_mismatch = True
+            elif column == "change_author" and after != "snp":
+                row_mismatch = True
+            elif column == "update_date_time" and before != after:
+                source_mismatch += 1
+            elif column not in SYSTEM:
+                source_changed = (before is None) != (after is None)
+                if policy == "text":
+                    source_changed |= (before == "") != (after == "")
+                elif policy == "numeric-id" and before is not None and after is not None:
+                    source_changed |= canonical.numeric(before) == canonical.numeric(after)
+                if policy == "preserve" or column in {"datasetid", "period"}:
+                    source_changed |= before != after
+                source_mismatch += source_changed
+        mismatch += row_mismatch
+
+    try:
+        read(emit)
+    except Cancelled:
+        raise
+    except (AnonymizerError, UnicodeError, ValueError, TypeError, KeyError, StopIteration, csv.Error):
+        # Actual data is never copied into the diagnostic message.
+        return {"id": "export:" + artifact, "kind": "export", "status": "FAIL", "required": True,
+                "reason": "EXPORT_READBACK_INVALID", "lost": 0, "added": 0}
+    count_error = sum(abs(counters[name] - ordinals[name]) for name in tables)
+    expected_error = sum(abs(ordinals[name] - table["rows"]) for name, table in tables.items())
+    failures = mismatch + source_mismatch + count_error + expected_error
+    return {"id": "export:" + artifact, "kind": "export", "status": "FAIL" if failures else "PASS",
+            "required": True, "unit": "rows", "before_count": sum(ordinals.values()), "after_count": sum(counters.values()),
+            "changed_rows": mismatch, "preserved_value_changes": source_mismatch,
+            "lost": count_error + expected_error, "added": 0,
+            **({"reason": "EXPORT_VALUES_CHANGED"} if failures else {})}

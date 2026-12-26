@@ -20,7 +20,8 @@ from .connectivity import ContractError, compile_contract, input_text_hints, loa
 from .integrity import IntegrityVerifier
 from .integrity_diagnostics import MISSING_REASONS, missing_only_coverage
 from .integrity_publication import failure_report, publish_diagnostic, profile_fields
-from .exporters import Exporter
+from .exporters import Exporter, FORMATS
+from time import monotonic
 from .mapping import Project, Transformer
 from .mapping_export import write_mapping_xlsx, iter_mapping_rows
 from .metadata import Model, SYSTEM
@@ -80,9 +81,15 @@ class Options:
     bypass_model: bool = False
     connectivity_profile: str | Path | dict | None = None
     require_integrity: bool = False
+    formats: tuple[str, ...] = FORMATS
 
 
 def run(options: Options, progress=lambda stage, amount, message: None, cancel: Event | None = None):
+    if not options.formats or set(options.formats) - set(FORMATS):
+        raise AnonymizerError("Выберите хотя бы один формат из CSV, COPY и INSERT.")
+    formats = tuple(k for k in FORMATS if k in options.formats)
+    if options.pg and "dump" not in formats:
+        raise AnonymizerError("Для загрузки в PostgreSQL нужен формат COPY (dump.sql).")
     source, output, project_path = [p.resolve() for p in (options.source, options.output, options.project)]
     if not source.exists() or (source.is_file() and source.suffix.lower() not in {".sql", ".zip", ".xlsx"}):
         raise AnonymizerError("Источник должен быть файлом .sql/.xlsx, ZIP-архивом или папкой CSV/XLSX.")
@@ -107,7 +114,18 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
     progress_cb = progress
     stage = {"current": "import"}
 
+    stage_started = monotonic()
+
     def progress(stage_name, amount, message):
+        nonlocal stage_started
+        if stage["current"] != stage_name:
+            stage_started = monotonic()
+        if stage_name in {"transform", "verify_exports"} and 0 < amount < 1:
+            elapsed = monotonic() - stage_started
+            if elapsed >= 0.25:
+                seconds = round(elapsed * (1 - amount) / amount)
+                minutes, seconds = divmod(seconds, 60)
+                message += f" · этап ещё ≈ {minutes}:{seconds:02d}"
         stage["current"] = stage_name
         progress_cb(stage_name, amount, message)
 
@@ -248,12 +266,13 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
                 skipped_entries.append({"table": f"{public_namespaces[schema]}.{table}",
                                         "stage": "import", "reason": reason})
             validator = Validator(store, transformer)
-            integrity = IntegrityVerifier(store, contract, check=check,
+            integrity = IntegrityVerifier(store, contract, check=check, batch=True,
                                           progress=lambda amount, message: progress("verify_exports", amount, message))
-            exporter = Exporter(staging, store.tables, schema_names)
+            exporter = Exporter(staging, store.tables, schema_names, formats)
             completed = 0
             output_digest = hashlib.sha256()
-            progress("transform", 0, "Согласованные замены и запись трёх экспортов")
+            progress("transform", 0, "Согласованные замены и запись выбранных форматов")
+            transform_started = monotonic()
             for name, table in store.tables.items():
                 check()
                 exporter.start(name, table)
@@ -282,12 +301,13 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
                     output_digest.update(json.dumps(row, ensure_ascii=False).encode())
                     completed += 1
                     if completed % 1000 == 0:
-                        progress("transform", completed / store.count, f"Обработано строк: {completed:,}")
+                        rate = completed / max(0.001, monotonic() - transform_started)
+                        progress("transform", completed / store.count, f"{completed:,} из {store.count:,} · {rate:,.0f} строк/с")
                 exporter.end()
             exporter.close(True)
             exporter = None
-            progress("verify_exports", 0, "Повторное чтение CSV, COPY и INSERT; проверка связности")
-            integrity_result = integrity.verify(staging, schema_names)
+            progress("verify_exports", 0, "Повторное чтение выбранных файлов и проверка связности")
+            integrity_result = integrity.verify(staging, schema_names, formats)
             log.add_integrity_checks(integrity_result)
             if (integrity_result["integrity_status"] == "FAILED"
                     or any(item.get("status") == "FAIL" for item in integrity_result.get("checks", ()))):
@@ -296,7 +316,7 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
                                      if item.get("status") == "FAIL" and item.get("reason") in codes), "RELATION_CHANGED")
                 refuse_integrity(integrity_result.get("error_code", failure_code), integrity_result)
             if (options.require_integrity and integrity_result["integrity_status"] != "PASSED"
-                    and not missing_only_coverage(integrity_result, contract)):
+                    and not missing_only_coverage(integrity_result, contract, formats)):
                 unsupported = any(item.get("required") and (item.get("status") == "UNSUPPORTED"
                                   or item.get("reason") in {"SYSTEM_FIELD_POLICY", "SYSTEM_FIELD_EXCLUDED"})
                                   for item in integrity_result.get("checks", ()))
@@ -316,7 +336,7 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
             log.add("check", "validate", "preserved_fields", "", "сохраняемые поля и числа/даты JSON совпали")
             stage["current"] = "publish"
             report = {"format": "snp-anonymizer-report-v2", "app_version": __version__, "model": model.data["meta"],
-                      "model_applied": not options.bypass_model,
+                      "model_applied": not options.bypass_model, "export_formats": list(formats),
                       "structure_mode": "automatic_without_model" if options.bypass_model else "standard",
                       "relationships_checked": integrity_result["relationships_checked"],
                       "keys_checked": integrity_result["keys_checked"],

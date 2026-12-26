@@ -120,7 +120,7 @@ class Application:
         self._profile_previous_choice = "Без профиля"
         self.runlog = RunLog()
         self.status = tk.StringVar(value="Выберите SQL/XLSX, ZIP или папку CSV/XLSX")
-        self.result = tk.StringVar(value="Будут созданы dump.sql, inserts.sql, csv/ и report.json")
+        self.result = tk.StringVar(value="Результат включает выбранные форматы и отчёт report.json.")
         self.controls = []
         self.cards = []
 
@@ -171,6 +171,18 @@ class Application:
                                      variable=self.skip_error_tables)
         skip_check.grid(row=7, column=0, columnspan=4, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
         self.controls.append(skip_check.control)
+        ttk.Label(card, text="Форматы выдачи", style="Card.TLabel").grid(row=8, column=0, sticky="w")
+        formats = ttk.Frame(card, style="Card.TFrame")
+        formats.grid(row=8, column=1, columnspan=3, sticky="ew", pady=self.px(ds.SPACE_S))
+        self.export_formats = {}
+        for index, (key, title) in enumerate((("csv", "CSV"), ("dump", "SQL COPY"), ("inserts", "SQL INSERT"))):
+            variable = self.export_formats[key] = tk.BooleanVar(value=True)
+            control = self.wrap_check(formats, text=title, variable=variable)
+            formats.columnconfigure(index, weight=1, uniform="format")
+            control.grid(row=0, column=index, sticky="ew")
+            self.controls.append(control.control)
+            if key == "dump":
+                self.dump_control = control.control
 
         card = self.card(cards_holder, "2. Настройки обезличивания")
         for row, (caption, variable, values) in enumerate([
@@ -279,7 +291,10 @@ class Application:
         buttons = self._footer_buttons
         width = event.width if event else self.footer.winfo_width()
         gap = self.px(ds.SPACE_S)
-        two_rows = width < sum(button.winfo_reqwidth() for button in buttons) + gap * 3
+        # Reserve two rows at minimum width even if DPI rounding makes
+        # the buttons appear to fit on one line.
+        two_rows = (self.root.winfo_width() <= self.px(870) or
+                    width < sum(button.winfo_reqwidth() for button in buttons) + gap * len(buttons))
         if getattr(self, "_footer_two_rows", None) == two_rows:
             return
         self._footer_two_rows = two_rows
@@ -474,6 +489,9 @@ class Application:
             messagebox.showerror("Журнал", f"Не удалось записать файл ({type(error).__name__}).")
 
     def pg_toggle(self):
+        if self.pg_enabled.get():
+            self.export_formats["dump"].set(True)
+        self.dump_control.configure(state="disabled" if self.pg_enabled.get() or self.running else "normal")
         state = "normal" if self.pg_enabled.get() else "disabled"
         for entry in self.pg_entries:
             entry.configure(state=state)
@@ -505,6 +523,10 @@ class Application:
             connectivity_profile = self.connectivity_options()
         except ValueError:
             return
+        formats = tuple(key for key, var in self.export_formats.items() if var.get())
+        if not formats:
+            messagebox.showerror("Форматы выдачи", "Выберите хотя бы один формат результата.")
+            return
         self.runlog = RunLog()
         options = Options(Path(self.source.get()), Path(self.output.get()), Path(self.project.get()), industry,
                           "cp1251" if self.encoding.get() == "Windows-1251" else "utf-8-sig",
@@ -512,7 +534,7 @@ class Application:
                           tuple(s.strip() for s in self.schemas.get().split(",") if s.strip()), "public", pg,
                           Path(self.mapping_xlsx.get()) if self.mapping_xlsx.get().strip() else None, True,
                           self.runlog, self.skip_error_tables.get(), self.bypass_model.get(),
-                          connectivity_profile=connectivity_profile, require_integrity=self.require_integrity.get())
+                          connectivity_profile=connectivity_profile, require_integrity=self.require_integrity.get(), formats=formats)
         self.running = True
         self.cancel.clear()
         self.bar["value"] = 0

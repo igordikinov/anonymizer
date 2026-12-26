@@ -217,7 +217,9 @@ def check(exe):
                 if entry["table"] == "sku":
                     assert row["change_author"] == "snp" and row["update_date_time"] == "SYN_RAW_TIME"
                     assert row["order_id"] == "999" and row["qty"] == "1234567890.123456789"
-                    assert all(row[column] == f"{column}_000001" for column in ("note", "uom", "abc", "activeflag"))
+                    assert all(row[column] == f"{column}_000001" for column in ("note", "uom", "activeflag"))
+                    # Even with model bypass, sku.abc must fit the snapshot width.
+                    assert len(row["abc"]) == 1 and row["abc"] != "A"
                 elif entry["table"] == "custom":
                     assert row["code"] == "code_000001" and row["qty"] == "42.125"
                 else:

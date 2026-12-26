@@ -259,3 +259,14 @@ def test_pg_copy_failure_rolls_back_all_tables_even_with_skip_flag(tmp_path):
         with connect() as connection, connection.cursor() as cursor:
             cursor.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")  # cleanup тестовой схемы
         connection.close()
+
+
+def test_rule_cache_does_not_abort_prevalidation_on_invalid_json_key(tmp_path):
+    source = tmp_path / "source.sql"
+    source.write_text(GOOD_SQL + """
+        CREATE TABLE public.invalid_key(payload jsonb PRIMARY KEY);
+        INSERT INTO public.invalid_key VALUES ('{}');
+    """, encoding="utf-8")
+    report = run(Options(source, tmp_path / "out", tmp_path / "test.snpanon", skip_error_tables=True))
+    assert report["tables"] == 1 and report["rows"] == 1
+    assert any("invalid_key" in entry["table"] and "JSON" in entry["reason"] for entry in report["skipped_tables"])
