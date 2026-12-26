@@ -97,7 +97,7 @@ def test_gui_pg_requires_copy(tk_root):
     for child in tk_root.winfo_children():
         child.destroy()
     app = Application(tk_root)
-    assert all(v.get() for v in app.export_formats.values())
+    assert {k: v.get() for k, v in app.export_formats.items()} == {"csv": True, "dump": True, "inserts": False}
     app.export_formats["dump"].set(False)
     app.pg_enabled.set(True)
     app.pg_toggle()

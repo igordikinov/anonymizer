@@ -9,7 +9,9 @@ import tkinter as tk
 import tkinter.font as tkfont
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
+
+from . import dialogs as messagebox
 from uuid import uuid4
 
 from . import __version__
@@ -52,6 +54,8 @@ class Application:
         if not root.bind_class("TButton", "<Return>"):
             root.bind_class("TButton", "<Return>", _invoke_focused_ttk_button)
         self.px = self.theme["px"]
+        self.path_button_width = self.px(112)
+        self.label_width = self.px(160)
         # Sizes are logical DS pixels; reserve room for native window chrome
         # and the taskbar when the scaled default exceeds the desktop.
         available_width = max(1, root.winfo_screenwidth() - self.px(48))
@@ -81,9 +85,11 @@ class Application:
                                      activebackground=ds.HOVER_ON_DARK, activeforeground=ds.TEXT_ON_BRAND,
                                      highlightbackground=ds.RAIL, highlightcolor=ds.TEXT_ON_BRAND,
                                      highlightthickness=self.px(2), takefocus=True,
-                                     relief="flat", bd=0, font=self.font_secondary, cursor="hand2",
+                                     relief="flat", bd=0, font=self.font_button, padx=self.px(ds.SPACE_M),
+                                     pady=0, cursor="hand2",
                                      command=lambda: show_help(root, __version__))
-        self.help_button.pack(side="right", padx=self.px(ds.SPACE_L))
+        self.help_button.place(relx=1, rely=.5, anchor="e", x=-self.px(ds.SPACE_L),
+                               height=self.px(ds.BUTTON_SM_HEIGHT))
         # Тёмный рельс канонического scp-shell (sidebar--closed: 69px) с белой иконкой In.
         rail = tk.Frame(root, width=self.px(69), bg=ds.RAIL)
         rail.pack(side="left", fill="y")
@@ -119,7 +125,7 @@ class Application:
         self.require_integrity = tk.BooleanVar(value=False)
         self._profile_previous_choice = "Без профиля"
         self.runlog = RunLog()
-        self.status = tk.StringVar(value="Выберите SQL/XLSX, ZIP или папку CSV/XLSX")
+        self.status = tk.StringVar(value="Выберите файл, папку или подключение к PostgreSQL")
         self.result = tk.StringVar(value="Результат включает выбранные форматы и отчёт report.json.")
         self.controls = []
         self.cards = []
@@ -156,27 +162,58 @@ class Application:
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(canvas_window, width=event.width))
 
         card = self.card(cards_holder, "1. Источник и результат")
-        self.path_row(card, 1, "Исходные данные", self.source, self.pick_source, "Файл…", secondary=("Папка…", self.pick_csv))
+        self._path_columns(card)
+        self.pg_source = None
+        self.source_mode = tk.StringVar(value="Файлы")
+        self.pg_summary = tk.StringVar(value="Выберите версию и таблицы")
+        source_box = ttk.Frame(card, style="Card.TFrame")
+        source_box.grid(row=1, column=0, columnspan=4, sticky="ew")
+        source_box.columnconfigure(0, weight=1)
+        mode = ttk.Frame(source_box, style="Card.TFrame")
+        mode.grid(row=0, column=0, sticky="w")
+        self.source_toggle = ttk.Checkbutton(mode, style="Toggle.TCheckbutton", cursor="hand2",
+                                             onvalue="PostgreSQL", offvalue="Файлы",
+                                             variable=self.source_mode, command=self.switch_source)
+        self.source_toggle.grid(row=0, column=1, padx=self.px(ds.SPACE_S), pady=self.px(ds.SPACE_XS))
+        self.controls.append(self.source_toggle)
+        self.source_labels = {}
+        for column, value in ((0, "Файлы"), (2, "PostgreSQL")):
+            label = ttk.Label(mode, text=value, style="Source.TLabel", cursor="hand2")
+            label.grid(row=0, column=column)
+            label.bind("<Button-1>", lambda event, name=value: self.choose_source(name))
+            self.source_labels[value] = label
+            self.controls.append(label)
+        self.source_labels["Файлы"].state(["selected"])
+        self.source_toggle.bind("<Left>", lambda event: self.choose_source("Файлы"))
+        self.source_toggle.bind("<Right>", lambda event: self.choose_source("PostgreSQL"))
+        self.file_box = ttk.Frame(source_box, style="Card.TFrame")
+        self._path_columns(self.file_box)
+        self.file_box.grid(row=1, column=0, sticky="ew")
+        self.path_row(self.file_box, 1, "Исходные данные", self.source, self.pick_source, "Файл…", secondary=("Папка…", self.pick_csv))
+        self.database_box = ttk.Frame(source_box, style="Card.TFrame")
+        self._path_columns(self.database_box)
+        ttk.Label(self.database_box, text="Версия и таблицы", style="Card.TLabel").grid(row=0, column=0, sticky="w")
+        summary = ttk.Entry(self.database_box, font=self.font_field, textvariable=self.pg_summary, state="readonly")
+        summary.grid(row=0, column=1, sticky="ew", padx=self.px(ds.SPACE_L), pady=self.px(ds.SPACE_XS))
+        button = ttk.Button(self.database_box, text="Подключение и таблицы…", command=self.pick_pg)
+        button.grid(row=0, column=2, columnspan=2, sticky="ew", pady=self.px(ds.SPACE_XS))
+        self.controls.append(button)
         self.path_row(card, 2, "Папка результата", self.output, self.pick_output, "Выбрать…")
         self.path_row(card, 3, "Локальный проект", self.project, self.pick_project, "Открыть…", secondary=("Новый…", self.new_project))
         self.wrap_label(card, text="Проект содержит исходные значения и карту замен. Храните его отдельно от выдаваемого пакета.", style="Hint.TLabel").grid(row=4, column=0, columnspan=4, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
-        ttk.Label(card, text="Карта замен в Excel (необязательно)", style="Card.TLabel").grid(row=5, column=0, sticky="w", pady=self.px(ds.SPACE_XS))
-        entry = ttk.Entry(card, font=self.font_field, textvariable=self.mapping_xlsx)
-        entry.grid(row=5, column=1, sticky="ew", padx=self.px(ds.SPACE_L), pady=self.px(ds.SPACE_XS))
-        control = ttk.Button(card, text="Файл…", command=self.pick_mapping)
-        control.grid(row=5, column=2, columnspan=2, sticky="ew", padx=(self.px(ds.SPACE_S), 0), pady=self.px(ds.SPACE_XS))
-        self.controls.extend([entry, control])
-        self.wrap_label(card, text="Файл содержит исходные значения: храните его отдельно, получателям данных не передавайте.", style="Hint.TLabel").grid(row=6, column=0, columnspan=4, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
+        self.path_row(card, 5, "Карта замен в Excel", self.mapping_xlsx, self.pick_mapping, "Файл…")
+        self.wrap_label(card, text="Карта необязательна. Она содержит исходные значения. Храните её отдельно и не передавайте получателям данных.", style="Hint.TLabel").grid(row=6, column=0, columnspan=4, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
         skip_check = self.wrap_check(card, text="Пропускать таблицы с ошибками входа (причины — в журнале; загрузка в базу всегда целиком)",
                                      variable=self.skip_error_tables)
         skip_check.grid(row=7, column=0, columnspan=4, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
         self.controls.append(skip_check.control)
+        self.skip_check = skip_check
         ttk.Label(card, text="Форматы выдачи", style="Card.TLabel").grid(row=8, column=0, sticky="w")
         formats = ttk.Frame(card, style="Card.TFrame")
-        formats.grid(row=8, column=1, columnspan=3, sticky="ew", pady=self.px(ds.SPACE_S))
+        formats.grid(row=8, column=1, columnspan=3, sticky="ew", padx=(self.px(ds.SPACE_L), 0), pady=self.px(ds.SPACE_S))
         self.export_formats = {}
         for index, (key, title) in enumerate((("csv", "CSV"), ("dump", "SQL COPY"), ("inserts", "SQL INSERT"))):
-            variable = self.export_formats[key] = tk.BooleanVar(value=True)
+            variable = self.export_formats[key] = tk.BooleanVar(value=key != "inserts")
             control = self.wrap_check(formats, text=title, variable=variable)
             formats.columnconfigure(index, weight=1, uniform="format")
             control.grid(row=0, column=index, sticky="ew")
@@ -199,6 +236,7 @@ class Application:
         entry.grid(row=4, column=1, sticky="ew", padx=(self.px(ds.SPACE_L), 0), pady=self.px(ds.SPACE_XS))
         self.controls.append(entry)
         self.wrap_label(card, text="Пусто — все схемы. Несколько схем — через запятую.", style="Hint.TLabel").grid(row=5, column=1, sticky="ew", padx=(self.px(ds.SPACE_L), 0))
+        self.file_settings = [self.skip_check] + [widget for index in range(2, 6) for widget in card.grid_slaves(row=index)]
         self.wrap_label(card, text="Количества, цены и даты сохраняются, включая JSON. Тексты и бизнес-коды заменяются.\nsys_id очищается; change_author — snp. Системные поля не проверяются.", style="Hint.TLabel").grid(row=6, column=0, columnspan=2, sticky="ew", pady=(self.px(ds.SPACE_L), 0))
         bypass_check = self.wrap_check(card, text="Обрабатывать без эталонной модели", variable=self.bypass_model)
         bypass_check.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
@@ -212,10 +250,11 @@ class Application:
         self.controls.append(self.connectivity_selector)
         self.profile_file_frame = ttk.Frame(card, style="Card.TFrame")
         self.profile_file_frame.columnconfigure(0, weight=1)
+        self.profile_file_frame.columnconfigure(1, minsize=self.path_button_width + self.px(ds.SPACE_S))
         self.profile_file_entry = ttk.Entry(self.profile_file_frame, font=self.font_field, textvariable=self.connectivity_file)
         self.profile_file_entry.grid(row=0, column=0, sticky="ew")
         self.profile_file_button = ttk.Button(self.profile_file_frame, text="Файл…", command=self.pick_connectivity_profile)
-        self.profile_file_button.grid(row=0, column=1, padx=(self.px(ds.SPACE_S), 0))
+        self.profile_file_button.grid(row=0, column=1, sticky="ew", padx=(self.px(ds.SPACE_S), 0))
         self.controls.extend([self.profile_file_entry, self.profile_file_button])
         require_check = self.wrap_check(card, text="Требовать проверку доступных связей", variable=self.require_integrity)
         require_check.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
@@ -230,15 +269,15 @@ class Application:
         self.controls.append(check.control)
         self.pg_frame = ttk.Frame(card, style="Card.TFrame")
         self.pg_frame.grid(row=2, column=0, columnspan=4, sticky="ew")
-        self.pg_frame.columnconfigure(1, weight=1)
-        self.pg_frame.columnconfigure(3, weight=1)
+        self.pg_frame.columnconfigure(0, minsize=self.label_width + self.px(ds.SPACE_L))
+        self.pg_frame.columnconfigure((1, 3), weight=1, uniform="pg_fields")
         pg_rows = [("Хост", self.pg_host, 0, 0), ("Порт", self.pg_port, 0, 2), ("База", self.pg_db, 1, 0),
                    ("Пользователь", self.pg_user, 1, 2), ("Пароль", self.pg_password, 2, 0), ("Целевая схема", self.pg_schema, 2, 2)]
         self.pg_entries = []
-        for row, (caption, variable, grid_row, grid_col) in enumerate(pg_rows):
-            ttk.Label(self.pg_frame, text=caption, style="Card.TLabel").grid(row=grid_row, column=grid_col, sticky="w", pady=self.px(ds.SPACE_XS), padx=(0, self.px(ds.SPACE_L) if grid_col == 0 else 0))
+        for caption, variable, grid_row, grid_col in pg_rows:
+            ttk.Label(self.pg_frame, text=caption, style="Card.TLabel").grid(row=grid_row, column=grid_col, sticky="w", pady=self.px(ds.SPACE_XS), padx=(self.px(ds.SPACE_XL) if grid_col else 0, self.px(ds.SPACE_L)))
             entry = ttk.Entry(self.pg_frame, font=self.font_field, textvariable=variable, show="*" if caption == "Пароль" else "")
-            entry.grid(row=grid_row, column=grid_col + 1, sticky="ew", pady=self.px(ds.SPACE_XS), padx=(0, self.px(ds.SPACE_L)))
+            entry.grid(row=grid_row, column=grid_col + 1, sticky="ew", pady=self.px(ds.SPACE_XS))
             self.pg_entries.append(entry)
             self.controls.append(entry)
         self.wrap_label(self.pg_frame, text="Таблицы датасета должны существовать в целевой схеме. Ошибка до фиксации — откат всего набора.\nПри потере подтверждения фиксации нужно проверить базу. Пароль не сохраняется.", style="Hint.TLabel").grid(row=3, column=0, columnspan=4, sticky="ew", pady=(self.px(ds.SPACE_S), 0))
@@ -293,20 +332,26 @@ class Application:
         gap = self.px(ds.SPACE_S)
         # Reserve two rows at minimum width even if DPI rounding makes
         # the buttons appear to fit on one line.
-        two_rows = (self.root.winfo_width() <= self.px(870) or
-                    width < sum(button.winfo_reqwidth() for button in buttons) + gap * len(buttons))
-        if getattr(self, "_footer_two_rows", None) == two_rows:
+        secondary = max(button.winfo_reqwidth() for button in buttons[1:])
+        row_width = buttons[0].winfo_reqwidth() + (secondary + gap) * (len(buttons) - 1)
+        two_rows = self.root.winfo_width() <= self.px(870) or width < row_width
+        equal_width = two_rows or width >= max(b.winfo_reqwidth() for b in buttons) * len(buttons) + gap * (len(buttons) - 1)
+        if getattr(self, "_footer_layout", None) == (two_rows, equal_width):
             return
+        self._footer_layout = two_rows, equal_width
         self._footer_two_rows = two_rows
         for button in buttons:
             button.grid_forget()
-        for column in range(4):
-            self.footer.columnconfigure(column, weight=0)
-        columns = 2 if two_rows else 4
+        columns = 2 if two_rows else len(buttons)
+        # Separate gap columns keep all secondary actions the same width.
+        for column in range(len(buttons)):
+            stretch = column < columns and (equal_width or column > 0)
+            self.footer.columnconfigure(2 * column, weight=int(stretch), uniform="actions" if stretch else "")
+            if column:
+                self.footer.columnconfigure(2 * column - 1, minsize=gap if column < columns else 0)
         for index, button in enumerate(buttons):
             row, column = divmod(index, columns)
-            button.grid(row=row, column=column, sticky="w", padx=(0, gap), pady=(0, gap if two_rows and row == 0 else 0))
-        self.footer.columnconfigure(columns - 1, weight=1)
+            button.grid(row=row, column=2 * column, sticky="ew", pady=(0, gap if two_rows and row == 0 else 0))
 
     def diagnostics(self):
         style = self.theme["style"]
@@ -347,9 +392,16 @@ class Application:
         frame = ttk.Frame(surface, style="Card.TFrame")
         frame.pack(fill="both", expand=True, padx=self.px(ds.SPACE_L), pady=self.px(ds.SPACE_L))
         self.cards.append(frame)
+        frame.columnconfigure(0, minsize=self.label_width)
         frame.columnconfigure(1, weight=1)
         self.wrap_label(frame, text=title, style="Heading.TLabel").grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, self.px(ds.SPACE_S)))
         return frame
+
+    def _path_columns(self, frame):
+        frame.columnconfigure(0, minsize=self.label_width)
+        frame.columnconfigure(1, weight=1)
+        frame.columnconfigure(2, minsize=self.path_button_width)
+        frame.columnconfigure(3, minsize=self.path_button_width + self.px(ds.SPACE_S))
 
     def path_row(self, parent, row, caption, variable, callback, button, secondary=None):
         ttk.Label(parent, text=caption, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=self.px(ds.SPACE_XS))
@@ -362,6 +414,31 @@ class Application:
             control = ttk.Button(parent, text=secondary[0], command=secondary[1])
             control.grid(row=row, column=3, sticky="ew", padx=(self.px(ds.SPACE_S), 0), pady=self.px(ds.SPACE_XS))
             self.controls.append(control)
+
+    def choose_source(self, name):
+        if self.source_toggle.instate(["!disabled"]) and self.source_mode.get() != name:
+            self.source_toggle.invoke()
+        return "break"
+
+    def switch_source(self):
+        for name, label in self.source_labels.items():
+            label.state(["selected" if name == self.source_mode.get() else "!selected"])
+        if self.source_mode.get() == "PostgreSQL":
+            self.file_box.grid_remove()
+            self.status.set(self.pg_summary.get())
+            self.database_box.grid(row=1, column=0, sticky="ew")
+            for widget in self.file_settings:
+                widget.grid_remove()
+        else:
+            self.database_box.grid_remove()
+            self.status.set("Выберите файл, папку или подключение к PostgreSQL")
+            self.file_box.grid()
+            for widget in self.file_settings:
+                widget.grid()
+
+    def pick_pg(self):
+        from .pg_picker import SourceDialog
+        SourceDialog(self)
 
     def select_source(self, path):
         if path:
@@ -514,7 +591,12 @@ class Application:
                          self.pg_user.get().strip(), self.pg_password.get(), self.pg_schema.get().strip() or "public")
 
     def start(self):
-        if not all(v.get().strip() for v in [self.source, self.output, self.project]):
+        database = self.source_mode.get() == "PostgreSQL"
+        incoming = self.pg_source if database else None
+        if database and not incoming:
+            messagebox.showerror("PostgreSQL", "Подключитесь к базе и выберите таблицы версии.")
+            return
+        if not (database or self.source.get().strip()) or not self.output.get().strip() or not self.project.get().strip():
             messagebox.showerror("Параметры", "Выберите исходные данные, новую папку результата и файл проекта.")
             return
         industry = next(k for k, v in INDUSTRIES.items() if v["title"] == self.industry.get())
@@ -527,14 +609,29 @@ class Application:
         if not formats:
             messagebox.showerror("Форматы выдачи", "Выберите хотя бы один формат результата.")
             return
+        if incoming and pg:
+            if (incoming.dbname, incoming.schema) == (pg.dbname, pg.schema):
+                messagebox.showerror("PostgreSQL", "Загрузка в исходную базу и схему запрещена.")
+                return
         self.runlog = RunLog()
-        options = Options(Path(self.source.get()), Path(self.output.get()), Path(self.project.get()), industry,
+        def confirm_pg(target, tables):
+            answer = queue.Queue(maxsize=1)
+            self.events.put(("confirm_pg", (target, tables, answer)))
+            while not self.cancel.is_set():
+                try:
+                    return answer.get(timeout=.1)
+                except queue.Empty:
+                    continue
+            return False
+
+        options = Options(None if database else Path(self.source.get()), Path(self.output.get()), Path(self.project.get()), industry,
                           "cp1251" if self.encoding.get() == "Windows-1251" else "utf-8-sig",
                           {"Авто": None, "Табуляция": "\t"}.get(self.delimiter.get(), self.delimiter.get()),
-                          tuple(s.strip() for s in self.schemas.get().split(",") if s.strip()), "public", pg,
+                          () if database else tuple(s.strip() for s in self.schemas.get().split(",") if s.strip()), "public", pg,
                           Path(self.mapping_xlsx.get()) if self.mapping_xlsx.get().strip() else None, True,
-                          self.runlog, self.skip_error_tables.get(), self.bypass_model.get(),
-                          connectivity_profile=connectivity_profile, require_integrity=self.require_integrity.get(), formats=formats)
+                          self.runlog, not database and self.skip_error_tables.get(), self.bypass_model.get(),
+                          connectivity_profile=connectivity_profile, require_integrity=self.require_integrity.get(), formats=formats, source_pg=incoming,
+                          confirm_pg=confirm_pg if pg else None)
         self.running = True
         self.cancel.clear()
         self.bar["value"] = 0
@@ -594,7 +691,16 @@ class Application:
     def _poll_once(self):
         while not self.events.empty():
             kind, data = self.events.get_nowait()
-            if kind == "progress":
+            if kind == "confirm_pg":
+                from .pg_picker import confirm_target
+                target, tables, answer = data
+                accepted = False
+                try:
+                    if not self.cancel.is_set():
+                        accepted = confirm_target(self, target, tables)
+                finally:
+                    answer.put(accepted)
+            elif kind == "progress":
                 stage, amount, message = data
                 if stage in PROGRESS_RANGES:
                     base, scale = PROGRESS_RANGES[stage]

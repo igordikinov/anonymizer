@@ -76,4 +76,20 @@ RADIUS_BUTTON = 4
 RADIUS_CARD = 8
 RADIUS_INPUT = 5
 CONTROL_HEIGHT = 40
+# In.Plan Design System: components/buttons/Button and forms/SlideToggle.
+BUTTON_SM_HEIGHT = 32
+TOGGLE_WIDTH = 36
+TOGGLE_HEIGHT = 20
+TOGGLE_HANDLE = 16
+TOGGLE_OFF = "#d4d5d6"  # --scp-color-neutral-200
 CAPTION_SIZE = -11
+
+
+# @scp/grid-dom 2.6.5 + desktop brand.scss, GridScreen checkbox column.
+GRID_LINE = "#eff1f5"
+GRID_HEADER = "#f8f8f8"
+GRID_HOVER = "#e6e7e9"
+GRID_HEADER_HEIGHT = 36
+GRID_ROW_HEIGHT = 32
+GRID_CHECK_WIDTH = 38
+GRID_ACCENT_WIDTH = 6

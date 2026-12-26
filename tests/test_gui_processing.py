@@ -35,9 +35,13 @@ def result():
             "source_integrity_status": "PASSED", "validation": {"foreign_keys": []}}
 
 
-def test_real_pipeline_worker_completes_new_stages_without_stopping_tk(tmp_path, tk_root, monkeypatch):
+@pytest.mark.parametrize("inserts", [False, True])
+def test_real_pipeline_worker_completes_new_stages_without_stopping_tk(tmp_path, tk_root, monkeypatch, inserts):
     app = surface(tk_root)
     setup_paths(app, tmp_path)
+    assert not app.export_formats["inserts"].get()
+    if inserts:
+        app.export_formats["inserts"].set(True)
     tables = {
         "optimizer_periods": ("datasetid numeric,period numeric", "1,0"),
         "optimizer_demand": ("datasetid numeric,period numeric,location text,product text,client text,quantity numeric", "1,0,'A','P','C',10.25"),
@@ -90,6 +94,9 @@ def test_real_pipeline_worker_completes_new_stages_without_stopping_tk(tmp_path,
     assert float(app.bar["value"]) == 100
     assert "Обязательные проверки связности пройдены" in app.result.get()
     assert (tmp_path / "out/report.json").is_file()
+    assert (tmp_path / "out/csv/manifest.json").is_file()
+    assert (tmp_path / "out/dump.sql").is_file()
+    assert (tmp_path / "out/inserts.sql").is_file() == inserts
 
 
 @pytest.mark.parametrize("stage", ["connectivity", "verify_exports"])

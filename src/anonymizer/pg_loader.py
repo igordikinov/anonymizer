@@ -96,7 +96,7 @@ def connect(pg, psycopg2):
 
 
 def load(tables, dump_path, pg, progress=lambda done: None, check=lambda: None,
-         skip_failed_tables=False, before_commit=None):
+         skip_failed_tables=False, before_commit=None, source_identity=None):
     """Load one atomic dataset, publish via before_commit, then commit last.
 
     skip_failed_tables remains accepted for API compatibility; PG errors always
@@ -116,6 +116,10 @@ def load(tables, dump_path, pg, progress=lambda done: None, check=lambda: None,
     connection = connect(pg, psycopg2)
     try:
         with connection.cursor() as cursor:
+            if source_identity:
+                cursor.execute("SELECT current_database()")
+                if (cursor.fetchone()[0], pg.schema) == source_identity:
+                    raise AnonymizerError("Загрузка в исходную базу и схему запрещена.")
             cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {quote(pg.schema)}")
             cursor.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = %s", (pg.schema,))
             missing = sorted(names - {row[0] for row in cursor.fetchall()})
@@ -123,6 +127,18 @@ def load(tables, dump_path, pg, progress=lambda done: None, check=lambda: None,
                 raise AnonymizerError(f"В целевой схеме {pg.schema} нет таблиц датасета: {', '.join(missing)}. "
                                       "Загрузка требует существующую схему с таблицами In.Plan.")
             quoted = ", ".join(f"{quote(pg.schema)}.{quote(table)}" for table in sorted(names))
+            if source_identity:
+                cursor.execute("SET CONSTRAINTS ALL DEFERRED")
+                # A partitioned target or inheritance must never truncate another schema.
+                cursor.execute("""SELECT count(*) FROM pg_catalog.pg_class c
+                    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname=%s AND c.relname=ANY(%s) AND c.relkind='r'
+                    AND NOT c.relispartition AND NOT EXISTS
+                    (SELECT FROM pg_catalog.pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)""",
+                               (pg.schema, sorted(names)))
+                if cursor.fetchone()[0] != len(names):
+                    raise AnonymizerError("Для переноса между базами нужны обычные целевые таблицы без наследования.")
+                quoted = ", ".join(f"ONLY {quote(pg.schema)}.{quote(table)}" for table in sorted(names))
             cursor.execute(f"TRUNCATE TABLE {quoted} RESTART IDENTITY")
         total = 0
         copied = set()
@@ -170,6 +186,9 @@ def load(tables, dump_path, pg, progress=lambda done: None, check=lambda: None,
                     header = stream.readline()
         if copied != names or total == 0:
             raise AnonymizerError("В дампе не найдены секции COPY всех таблиц датасета; загрузка отменена.")
+        if source_identity:
+            with connection.cursor() as cursor:
+                cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
         summary = {"schema": pg.schema, "tables": len(names), "rows": total}
         check()
         if before_commit is not None:

@@ -1,22 +1,39 @@
 """User-facing help window; offline native Tkinter, no browser."""
 from __future__ import annotations
 
-import tkinter as tk
-from tkinter import ttk
+import re
+from tkinter import StringVar, ttk
 
 from . import ds_tokens as ds
 from .theme import install
+from .dialogs import dialog, document
 
 HELP_TEXT = """НАЗНАЧЕНИЕ
 
-Приложение получает выгрузку данных In.Plan SNP (SQL-дамп; проверенный объём — около 1 ГиБ, XLSX-файл или папка CSV/XLSX) и готовит обезличенный набор: клиентские тексты и бизнес-коды заменяются на правдоподобные вымышленные, а количества, цены и даты сохраняются. Связность подтверждается только в объявленном и выполненном охвате проверок. Установка и Python не требуются; файловый режим работает полностью offline.
+SNP Anonymizer обезличивает данные In.Plan из файлов или одной версии PostgreSQL. Программа заменяет бизнес-коды и клиентские тексты, сохраняет количества, цены и даты. Проверенные связи перечислены в report.json. Для работы с файлами без отправки результата в базу сеть не нужна.
 
 КАК ПОЛЬЗОВАТЬСЯ
 
-1. «Исходные данные»: «Файл…» — .sql, .xlsx или ZIP; «Папка…» — набор CSV/XLSX. ZIP содержит CSV/XLSX в корне либо одной подпапке или один SQL-дамп. Один XLSX-файл — одна таблица по имени файла, внутри ровно один лист; строка 1 — технические имена колонок. Повтор одной таблицы в разных файлах и сочетание XLSX с manifest.json запрещены.
-2. В «Папка результата» укажите новую папку. Выберите один или несколько форматов выдачи. По умолчанию включены CSV, SQL COPY (dump.sql) и SQL INSERT (inserts.sql). Для загрузки в PostgreSQL приложение автоматически включает COPY. Скорость в строках в секунду и оставшееся время этапа оцениваются по обработанным строкам.
-3. «Локальный проект»: «Новый…» — выберите папку отдельно от входа и результата; имя .snpanon назначается автоматически, файл создаётся при запуске обработки. «Открыть…» — выбрать существующий проект с картой замен (см. ниже).
-4. «Обезличить и экспортировать» — обработка идёт с прогрессом; «Отмена» останавливает её до начала фиксации PostgreSQL. После начала фиксации гарантировать откат нельзя (см. ниже).
+1. В блоке «Источник и результат» сдвиньте переключатель влево для работы с файлами или вправо для чтения из PostgreSQL. Можно нажать и на название источника. Для базы нажмите «Подключение и таблицы…». Чтобы учесть профиль при поиске связей, выберите его в блоке «Настройки обезличивания» до открытия списка таблиц.
+2. Укажите новую папку результата. По умолчанию включены CSV и SQL COPY (dump.sql). Для файла inserts.sql отметьте «SQL INSERT». При загрузке в PostgreSQL приложение автоматически включает COPY.
+3. В строке «Локальный проект» нажмите «Новый…» и выберите отдельную папку. При запуске программа создаст в ней файл .snpanon. Для повторной обработки с прежними заменами нажмите «Открыть…» и выберите проект.
+4. Нажмите «Обезличить и экспортировать». Следите за ходом обработки внизу окна. «Отмена» останавливает обработку до начала фиксации PostgreSQL. После начала фиксации откат не гарантирован.
+ЧТЕНИЕ ИЗ POSTGRESQL
+
+1. Укажите хост, порт, базу Data, пользователя и пароль. Нажмите «Подключиться» и выберите схему public_<ID> в поле «Версия». Список строится по доступным схемам Data без подключения к Metadata. Пароль не записывается в проект.
+2. Найдите таблицу по имени или описанию. Щёлкните строку или нажмите пробел. «Выбрать все» и «Снять выбор» действуют на весь список, включая скрытые поиском строки. Флажок в заголовке или Ctrl+Пробел в таблице отмечает все доступные строки текущего фильтра или снимает с них отметки. Фильтр «Выбранные» показывает отмеченные таблицы. Количество строк оценивается по статистике PostgreSQL и может отличаться от фактического.
+3. Состояние «Связана» означает, что справочник ещё не выбран. Нажмите «Добавить связанные таблицы», проверьте список и нажмите «Добавить». Учитываются цепочки внешних ключей, эталонная модель и активный профиль. Счётчик «можно добавить» показывает оставшиеся доступные связи.
+4. Фильтр «Отсутствующие» показывает недоступные справочники и внешние ссылки. Программа не читает данные из мастер-схемы и других версий. Отсутствие таблицы не мешает выбору, но обязательные проверки связности могут заблокировать выдачу.
+5. Нажмите «Использовать выбранные». При запуске обработки программа прочитает все строки выбранных таблиц из одного снимка в режиме только чтения. Фильтра по datasetid нет. Ошибка чтения останавливает запуск целиком.
+
+Во всех трёх списках таблиц нажмите заголовок столбца для сортировки. Повторное нажатие меняет направление. Потяните правую границу заголовка, чтобы изменить ширину. Наведите указатель на сокращённое значение, чтобы увидеть его полностью. Стрелки перемещают фокус между ячейками, Ctrl+C копирует значение. В окнах подтверждения сортировка не влияет на состав списка.
+
+Если таблицы нет в списке, проверьте версию и права USAGE на схему и SELECT на таблицу. Представления, секционированные таблицы, их секции и таблицы с защитой строк (RLS) скрыты. Строки наследников не включаются.
+
+ФАЙЛЫ И СХЕМЫ SQL
+
+«Файл…» открывает SQL-дамп, XLSX или ZIP. «Папка…» принимает набор CSV/XLSX. ZIP может содержать CSV/XLSX в корне или одной подпапке либо один SQL-дамп. Имя XLSX задаёт таблицу, единственный лист начинается с технических имён колонок. Не дублируйте таблицы в разных файлах и не объединяйте XLSX с manifest.json.
+
 Поле «Схемы SQL» ограничивает обработку выбранными схемами (пусто — все).
 Во всех режимах программа пропускает settings_sp, b_key_figures_sp, key_figures_sp и все таблицы с префиксом sp_tt_ или окончаниями _config, _alias и _status. Это правило охватывает и sp_process_config. Регистр букв не важен. Пропущенные таблицы не попадают в экспорт и не загружаются в PostgreSQL. Причины пропуска видны в журнале и report.json.
 Во внешнем CSV без manifest.json пустая ячейка в необязательном числовом поле означает NULL, включая пустоту в кавычках. Пустой текст сохраняется; пробелы не удаляются. Для NULL в датах используйте явный токен \\N. В CSV с manifest.json пустая ячейка означает NULL только в колонках из списка empty_null_columns; без него NULL обозначается токеном \\N.
@@ -57,11 +74,11 @@ CLI: --connectivity-profile builtin:snp-v1, builtin:optimizer-v2 или путь
 ПРОЕКТ .SNPANON И ПОВТОРНЫЙ ЗАПУСК
 
 Проект хранит соответствия «исходное значение и его замена». Повторная выгрузка того же клиента с тем же проектом даёт те же замены — наборы можно сравнивать между собой. Разным клиентам — разные проекты. Отрасль фиксируется за проектом и не меняется.
-ВНИМАНИЕ: проект содержит ИСХОДНЫЕ значения. Храните его отдельно и никогда не передавайте вместе с обезличенным результатом.
+Проект содержит исходные значения в незашифрованном виде. Храните его отдельно и никогда не передавайте вместе с обезличенным результатом.
 
 КАРТА ЗАМЕН В EXCEL (НЕОБЯЗАТЕЛЬНО)
 
-Поле «Карта замен в Excel» (или флаг --mapping-xlsx) записывает полную таблицу «что на что изменено»: домен, исходное значение, замена. Файл всегда создаётся ВНЕ папки результата и содержит исходные значения — храните его вместе с проектом и не передавайте получателям данных. Значения записываются текстом, включая строки с начальным знаком =. Ошибка подготовки Excel отменяет обработку до подключения к PostgreSQL, без публикации пакета. Очень длинные значения усекаются до 32 000 символов; при переполнении листа данные продолжаются на листах mapping_2, mapping_3…
+Поле «Карта замен в Excel» (или флаг --mapping-xlsx) записывает полную таблицу «что на что изменено»: домен, исходное значение, замена. Файл всегда создаётся ВНЕ папки результата и содержит исходные значения — храните его вместе с проектом и не передавайте получателям данных. Значения записываются текстом, включая строки с начальным знаком =. При ошибке подготовки Excel программа не публикует пакет и не загружает данные в целевую базу. Очень длинные значения усекаются до 32 000 символов; при переполнении листа данные продолжаются на листах mapping_2, mapping_3…
 В профильной карте вместо технических хешей указаны домен, схема и связанные поля. Для SNP показаны, например, «Товар (ITEM)», «Локация (LOCATION)» и «Ресурс SNP (RESOURCE)». Для Optimizer общий словарь подписан «Ресурс (RESOURCE)». Общий namespace отмечен отдельно. Длинный список полей явно сокращается.
 
 ЧТО ЗАМЕНЯЕТСЯ И ЧТО СОХРАНЯЕТСЯ
@@ -78,6 +95,8 @@ CLI: --connectivity-profile builtin:snp-v1, builtin:optimizer-v2 или путь
 
 РЕЗУЛЬТАТ
 
+В папку результата попадают только выбранные форматы данных и отчёт report.json. Если применялся профиль связности, к ним добавляется connectivity-profile.json. Проект .snpanon и карту замен в Excel храните отдельно.
+
 • dump.sql — самостоятельный дамп PostgreSQL (схемы, таблицы, данные COPY);
 • inserts.sql — только данные (INSERT), для существующих таблиц;
 • csv/ — те же данные в UTF-8 CSV с manifest.json (структура и формат NULL);
@@ -88,6 +107,10 @@ CLI: --connectivity-profile builtin:snp-v1, builtin:optimizer-v2 или путь
 
 ЗАГРУЗКА В POSTGRESQL (НЕОБЯЗАТЕЛЬНО)
 
+Для записи после чтения из PostgreSQL укажите другую базу или схему. При совпадении имён базы и схемы с источником запись блокируется даже на другом сервере. Используйте обычные таблицы без наследования и секционирования.
+
+Перед очисткой проверьте адрес получателя, схему и список таблиц. «Очистить и загрузить» заменяет их содержимое. «Отмена» прерывает весь запуск до очистки. Чтобы сохранить только файлы, отключите загрузку перед запуском.
+
 Блок «3. Загрузка в PostgreSQL» включает выгрузку датасета в указанную вами базу после всех проверок. Укажите хост, порт, базу, пользователя, пароль и целевую схему (например, public_5). Таблицы датасета должны уже существовать в этой схеме — приложение загружает данные в готовую схему In.Plan и не создаёт таблицы. Данные заменяют содержимое только таблиц датасета (TRUNCATE без CASCADE + вставка) строго в одной PG-транзакции. Ошибка или отмена до начала фиксации откатывает весь набор, включая очистку, и убирает новый пакет. Excel, отчёт, проект и пакет публикуются до PG-фиксации. При поздней локальной ошибке дополнительные соответствия проекта или Excel-карта могут сохраниться; повторный запуск использует сохранённые замены.
 
 Файлы и PostgreSQL не образуют общую транзакцию. При потере подтверждения фиксации исход загрузки неизвестен: пакет, проект и Excel-карта сохраняются для проверки целевых таблиц. После начала фиксации отмена не гарантирует откат. Поле pg_commit_status в отчёте: not_confirmed — подтверждение отсутствует, committed — фиксация подтверждена. Если после успешной загрузки обновить отчёт не удалось, приложение выдаёт предупреждение, а отчёт остаётся с not_confirmed. Пароль не сохраняется и не попадает в отчёт. Подключение идёт только к указанному вами серверу.
@@ -95,7 +118,7 @@ CLI: --connectivity-profile builtin:snp-v1, builtin:optimizer-v2 или путь
 БЕЗОПАСНОСТЬ
 
 • Входные данные читаются, но не исполняются: SQL-команды входа никогда не выполняются.
-• Сеть используется только для опциональной загрузки в указанный вами PostgreSQL; файловый режим не выходит в сеть.
+• Сеть используется только для выбранного вами чтения из PostgreSQL или записи в PostgreSQL. Файловый режим не выходит в сеть.
 • Временные файлы удаляются после завершения или отмены; при неизвестном исходе PG-фиксации опубликованный пакет сохраняется для проверки.
 • Сообщения об ошибках не содержат клиентских значений.
 
@@ -105,32 +128,98 @@ CLI: --connectivity-profile builtin:snp-v1, builtin:optimizer-v2 или путь
 
 ПРОПУСКАТЬ ТАБЛИЦЫ С ОШИБКАМИ (НЕОБЯЗАТЕЛЬНО)
 
-Галка в блоке «1» продолжает обработку при табличных ошибках входа: битая XLSX-книга, CSV-файл или INSERT/COPY-блок пропускается целиком. Пропущенные таблицы видны в отчёте (skipped_tables) и в журнале с причиной. Ошибка загрузки любой таблицы в PostgreSQL откатывает весь набор при любом положении галки. Ошибки замены значений и расхождения целостности остаются фатальными — это признаки неверной обезлички, а не дефект данных.
+В режиме «Файлы» флажок в блоке «Источник и результат» продолжает обработку при табличных ошибках входа: битая XLSX-книга, CSV-файл или INSERT/COPY-блок пропускается целиком. Пропущенные таблицы видны в отчёте (skipped_tables) и в журнале с причиной. Ошибка загрузки любой таблицы в PostgreSQL откатывает весь набор при любом положении галки. Ошибки замены значений и расхождения целостности остаются фатальными — это признаки неверной обезлички, а не дефект данных.
 
-Горячая клавиша: F1 — открыть эту справку."""
+F1 открывает справку. Ctrl+F переводит фокус в поиск. Enter и Shift+Enter переходят между совпадениями. Esc закрывает окно."""
 
 
 def show_help(parent, version):
+    current = getattr(parent, "_help_window", None)
+    if current and current.winfo_exists():
+        current.lift()
+        current.focus_set()
+        return current
     theme = install(parent.winfo_toplevel())
     px = theme["px"]
-    window = tk.Toplevel(parent)
-    window.configure(background=ds.BG_CANVAS)
-    window.title(f"Справка — SNP Anonymizer {version}")
-    window.geometry("760x580")
-    window.minsize(560, 380)
-    window.transient(parent)
-    frame = ttk.Frame(window, padding=px(ds.SPACE_L))
-    frame.pack(fill="both", expand=True)
-    text = tk.Text(frame, wrap="word", relief="flat", background=ds.BG_SURFACE, foreground=ds.TEXT_PRIMARY,
-                   font=theme["fonts"]["body"], padx=px(ds.SPACE_M), pady=px(ds.SPACE_M), takefocus=0)
-    scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
-    text.configure(yscrollcommand=scroll.set)
-    scroll.pack(side="right", fill="y")
-    text.pack(side="left", fill="both", expand=True)
-    text.insert("1.0", HELP_TEXT)
-    text.configure(state="disabled")
+    title = f"Справка — SNP Anonymizer {version}"
+    window = parent._help_window = dialog(parent, title, title, 900, 690)
+    toolbar = ttk.Frame(window)
+    toolbar.pack(fill="x", padx=px(16), pady=(px(12), 0))
+    toolbar.columnconfigure((1, 3), weight=1, uniform="help_fields")
+    headings = [(i, line) for i, line in enumerate(HELP_TEXT.splitlines(), 1)
+                if line.isupper() or line.startswith("ПРОВЕРКИ (")]
+    titles = [re.sub(r"\s*\(.*", "", line).capitalize().replace("postgresql", "PostgreSQL")
+              .replace("xlsx", "XLSX").replace("sql", "SQL").replace("excel", "Excel")
+              for _, line in headings]
+    ttk.Label(toolbar, text="Раздел").grid(row=0, column=0, padx=(0, px(8)))
+    sections = ttk.Combobox(toolbar, values=titles, state="readonly", width=15, font=theme["fonts"]["field"])
+    sections.grid(row=0, column=1, sticky="ew")
+    sections.current(0)
+    ttk.Label(toolbar, text="Поиск").grid(row=0, column=2, padx=px(8))
+    search = ttk.Entry(toolbar, width=9, font=theme["fonts"]["field"])
+    search.grid(row=0, column=3, sticky="ew")
     close = ttk.Button(window, text="Закрыть", command=window.destroy, style="Primary.TButton")
-    close.pack(pady=(0, px(ds.SPACE_M)))
-    window.bind("<Escape>", lambda event: window.destroy())
-    window.bind("<F1>", lambda event: show_help(parent, version))
+    close.pack(side="bottom", anchor="e", padx=px(16), pady=(0, px(12)))
+    text = document(window)
+    text.tag_configure("section", font=theme["fonts"]["heading"], foreground=ds.BRAND_ACTIVE,
+                       spacing1=px(8), spacing3=px(4))
+    text.tag_configure("match", background=ds.STATUS_BACKGROUNDS["warning"][1])
+    text.tag_configure("current", background=ds.BRAND, foreground=ds.TEXT_ON_BRAND)
+    text.insert("1.0", HELP_TEXT)
+    text.tag_configure("gap", font=(theme["faces"]["body"], -px(4)), spacing3=0)
+    for line, content in enumerate(HELP_TEXT.splitlines(), 1):
+        if not content:
+            text.tag_add("gap", f"{line}.0", f"{line+1}.0")
+    for line, _ in headings:
+        text.tag_add("section", f"{line}.0", f"{line}.end")
+    text.configure(state="disabled")
+    sections.bind("<<ComboboxSelected>>", lambda e: text.yview(f"{headings[sections.current()][0]}.0"))
+    counter = ttk.Label(toolbar, text="", width=12, anchor="center", style="Sub.TLabel")
+    counter.grid(row=1, column=4, columnspan=2, sticky="e")
+    ttk.Label(toolbar, text="Ctrl+F   Поиск     ·     Enter   Далее     ·     Shift+Enter   Назад",
+              style="Sub.TLabel").grid(row=1, column=0, columnspan=4, sticky="w", pady=(px(4), 0))
+    hits = []
+    position = -1
+
+    def find(step):
+        nonlocal position
+        text.tag_remove("current", "1.0", "end")
+        if hits:
+            position = (position + step) % len(hits)
+            start, end = hits[position]
+            text.tag_add("current", start, end)
+            text.see(start)
+            counter.configure(text=f"{position+1} / {len(hits)}")
+        return "break"
+
+    def refresh(*_):
+        nonlocal position
+        position = -1
+        hits.clear()
+        text.tag_remove("match", "1.0", "end")
+        term = search.get().strip()
+        counter.configure(text="Не найдено" if term else "")
+        if term:
+            for match in re.finditer(re.escape(term), HELP_TEXT, re.IGNORECASE):
+                bounds = (f"1.0+{match.start()}c", f"1.0+{match.end()}c")
+                hits.append(bounds)
+                text.tag_add("match", *bounds)
+        find(1)
+
+    query = window.search_query = StringVar(window)
+    search.configure(textvariable=query)
+    query.trace_add("write", refresh)
+    for col, (label, step) in enumerate((("↑", -1), ("↓", 1)), 4):
+        ttk.Button(toolbar, text=label, style="Icon.TButton", command=lambda n=step: find(n)).grid(
+            row=0, column=col, padx=(px(4), 0))
+    search.bind("<Return>", lambda e: find(1))
+    search.bind("<Shift-Return>", lambda e: find(-1))
+    def focus_search(event):
+        search.focus_set()
+        search.selection_range(0, "end")
+        return "break"
+
+    window.bind("<Control-f>", focus_search)
+    window.bind("<F1>", lambda e: search.focus_set())
+    search.focus_set()
     return window

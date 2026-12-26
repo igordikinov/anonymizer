@@ -105,7 +105,7 @@ def test_native_checkbutton_uses_brand_and_retains_toggle_behavior(tk_root):
     assert style.lookup("TCheckbutton", "indicatorforeground", ("disabled", "pressed", "active", "selected")) == ds.BUTTON_TEXT_DISABLED
     assert style.lookup("TCheckbutton", "upperbordercolor", ("focus",)) == ds.BORDER_BRAND
     assert style.lookup("TCheckbutton", "indicatorbackground", ("disabled", "alternate")) == ds.BG_DISABLED
-    check = next(control for control in app.controls if isinstance(control, ttk.Checkbutton))
+    check = next(control for control in app.controls if isinstance(control, ttk.Checkbutton) and control.cget("style") != "Toggle.TCheckbutton")
     before = check.instate(["selected"])
     check.invoke()
     assert check.instate(["selected"]) != before
@@ -147,7 +147,7 @@ def test_button_keyboard_tab_space_and_enter_are_scoped_to_focus(tk_root):
         tk_root.update()
         assert len(calls) == before
 
-    check = next(control for control in app.controls if isinstance(control, ttk.Checkbutton))
+    check = next(control for control in app.controls if isinstance(control, ttk.Checkbutton) and control.cget("style") != "Toggle.TCheckbutton")
     check.focus_force()
     tk_root.update()
     before = check.instate(["selected"])
@@ -255,6 +255,34 @@ for size in [None,(1030,820),(870,640)]:
         for card in a.cards:
             assert card.winfo_x() == a.px(16)
             assert card.winfo_y() == a.px(16)
+        # Compare actual grid geometry after resizing, including nested source rows.
+        def bounds(widget):
+            return widget.winfo_rootx(), widget.winfo_width()
+        def cell(frame, row, column):
+            return frame.grid_slaves(row=row, column=column)[0]
+        paths = [(a.file_box, 1)] + [(a.cards[0], row) for row in (2, 3, 5)]
+        field = bounds(cell(a.file_box, 1, 1))
+        assert field[0] == cell(a.cards[1], 1, 1).winfo_rootx()
+        for frame, row in paths:
+            entry, button = cell(frame, row, 1), cell(frame, row, 2)
+            assert bounds(entry) == field
+            assert entry.winfo_rooty() == button.winfo_rooty()
+            assert button.winfo_width() == a.px(112)
+            assert button.winfo_height() == entry.winfo_height() == a.px(40)
+            if frame.grid_slaves(row=row, column=3):
+                assert cell(frame, row, 3).winfo_width() == button.winfo_width()
+        if pg:
+            widths = [item.winfo_width() for item in a.pg_entries]
+            assert max(widths) - min(widths) <= 1
+            assert a.pg_entries[0].winfo_rootx() == field[0]
+        a.source_toggle.invoke()
+        r.update()
+        summary = cell(a.database_box, 0, 1)
+        assert summary.instate(["readonly"]) and bounds(summary) == field
+        a.source_toggle.invoke()
+        r.update()
+        secondary = [button.winfo_width() for button in a._footer_buttons[1:]]
+        assert max(secondary) - min(secondary) <= 1
         if size == (870,640): assert a._footer_two_rows
         assert r.tk.call("tk_focusNext",str(a.start_button))
 a.cards[0].configure(height=a.px(1200)); a.cards[0].grid_propagate(False)
@@ -269,3 +297,75 @@ r.destroy()
     report = json.loads(result.stdout)
     assert report["fonts"]["resolved"]["bundled"]
     assert set(report["actual_heights"].values()) == {round(40 * report["scale"])}
+
+
+def test_desktop_notices_and_target_cancel(tk_root):
+    import tkinter as tk
+    from types import SimpleNamespace
+    from anonymizer import dialogs
+    from anonymizer.pg_picker import confirm_target
+
+    app = fresh_app(tk_root)
+    seen = []
+
+    def dismiss():
+        win = tk_root.grab_current()
+        if win is None:
+            return
+        seen.append((win.title(), win.cget("background")))
+        win.destroy()
+
+    for notify in (dialogs.showerror, dialogs.showwarning, dialogs.showinfo):
+        tk_root.after(100, dismiss)
+        notify("Тест", "Синтетическое сообщение", parent=tk_root)
+    target = SimpleNamespace(host="test", port=5432, dbname="Data", schema="public_3")
+    tk_root.after(100, dismiss)
+    assert not confirm_target(app, target, ("item",))
+    assert seen == [("Тест", ds.BG_CANVAS)] * 3 + [("Подтверждение замены данных", ds.BG_CANVAS)]
+    assert not any(isinstance(w, tk.Toplevel) for w in tk_root.winfo_children())
+
+
+def test_source_toggle_and_button_sizes(tk_root):
+    app = fresh_app(tk_root)
+    toggle, = [w for w in app.controls if w.cget("style") == "Toggle.TCheckbutton"]
+    tiles = dict(app.theme["image_states"]["DS.Toggle.indicator"])
+    for icon in tiles.values():
+        assert (icon.width(), icon.height()) == (app.px(36), app.px(20))
+    assert tiles["selected"].get(app.px(26), app.px(10)) == (255, 255, 255)
+    assert tiles[""].get(app.px(10), app.px(10)) == (255, 255, 255)
+    files, postgres = app.source_labels.values()
+    assert files.winfo_rootx() < toggle.winfo_rootx() < postgres.winfo_rootx()
+    assert files.instate(["selected"]) and toggle.instate(["!selected"])
+    app.source.set("demo.sql")
+    for expected in (True, False):
+        toggle.invoke()
+        tk_root.update()
+        assert toggle.instate(["selected"]) == expected
+        assert postgres.instate(["selected"]) == expected
+        assert files.instate(["selected"]) != expected
+        assert bool(app.database_box.winfo_ismapped()) == expected
+        assert bool(app.file_box.winfo_ismapped()) != expected
+    for label in (postgres, postgres, files, files):
+        label.event_generate("<Button-1>")
+        tk_root.update()
+        assert app.source_mode.get() == label.cget("text")
+    assert app.source.get() == "demo.sql"
+    toggle.focus_force()
+    tk_root.update()
+    for key, expected in (("Right", "PostgreSQL"), ("Left", "Файлы"),
+                          ("space", "PostgreSQL"), ("space", "Файлы")):
+        toggle.event_generate(f"<{key}>")
+        tk_root.update()
+        assert app.source_mode.get() == expected
+    toggle.configure(state="disabled")
+    toggle.invoke()
+    postgres.event_generate("<Button-1>")
+    assert app.source_mode.get() == "Файлы"
+    assert app.help_button.winfo_height() == app.px(32)
+    assert app.cancel_button.winfo_reqwidth() < app.start_button.winfo_reqwidth()
+    for style in ("Small.TButton", "Icon.TButton"):
+        button = ttk.Button(tk_root, text="↑", style=style)
+        assert button.winfo_reqheight() == app.px(32)
+        if style == "Icon.TButton":
+            assert button.winfo_reqwidth() == app.px(32)
+        button.destroy()

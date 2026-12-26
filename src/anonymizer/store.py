@@ -41,9 +41,9 @@ class Store:
         self.count, self.batch, self.batch_bytes = 0, [], 0
         self._next_table_id = 1
 
-    def exclude_by_name(self, name):
-        """Record one bounded diagnostic per table, before reading its data."""
-        table = name[1].casefold()
+    @staticmethod
+    def exclusion_reason(table):
+        table = table.casefold()
         if table in EXCLUDED_TABLES:
             reason = "Таблица исключена по точному имени."
         elif table.startswith("sp_tt_"):
@@ -52,6 +52,13 @@ class Store:
             suffix = table[table.rfind("_"):]
             reason = f"Таблица исключена по окончанию имени {suffix}."
         else:
+            return None
+        return reason
+
+    def exclude_by_name(self, name):
+        """Record one bounded diagnostic per table, before reading its data."""
+        reason = self.exclusion_reason(name[1])
+        if not reason:
             return False
         if name not in self.excluded_tables:
             self._reserve_input_drop(name, reason)

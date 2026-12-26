@@ -9,9 +9,10 @@ import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
+from typing import Callable
 
 from . import __version__
 from .tabular_reader import parse_tabular
@@ -26,6 +27,7 @@ from .mapping import Project, Transformer
 from .mapping_export import write_mapping_xlsx, iter_mapping_rows
 from .metadata import Model, SYSTEM
 from .pg_loader import load as pg_load
+from . import pg_reader
 from .runlog import RunLog
 from .sql_reader import parse_sql
 from .store import Store
@@ -59,13 +61,13 @@ class PgOptions:
     port: int
     dbname: str
     user: str
-    password: str
+    password: str = field(repr=False)
     schema: str
 
 
 @dataclass
 class Options:
-    source: Path
+    source: Path | None
     output: Path
     project: Path
     industry: str = "food"
@@ -82,6 +84,8 @@ class Options:
     connectivity_profile: str | Path | dict | None = None
     require_integrity: bool = False
     formats: tuple[str, ...] = FORMATS
+    source_pg: pg_reader.PgSource | None = None
+    confirm_pg: Callable[[PgOptions, tuple[str, ...]], bool] | None = None
 
 
 def run(options: Options, progress=lambda stage, amount, message: None, cancel: Event | None = None):
@@ -90,14 +94,25 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
     formats = tuple(k for k in FORMATS if k in options.formats)
     if options.pg and "dump" not in formats:
         raise AnonymizerError("Для загрузки в PostgreSQL нужен формат COPY (dump.sql).")
-    source, output, project_path = [p.resolve() for p in (options.source, options.output, options.project)]
-    if not source.exists() or (source.is_file() and source.suffix.lower() not in {".sql", ".zip", ".xlsx"}):
+    incoming = options.source_pg
+    if (options.source is None) == (incoming is None):
+        raise AnonymizerError("Выберите один источник данных.")
+    if incoming:
+        pg_reader.validate(incoming)
+        if options.schemas:
+            raise AnonymizerError("Фильтр схем файла несовместим с PostgreSQL.")
+        if options.pg and (incoming.dbname, incoming.schema) == (options.pg.dbname, options.pg.schema):
+            raise AnonymizerError("Загрузка в исходную базу и схему запрещена.")
+    source = options.source.resolve() if options.source is not None else None
+    output, project_path = options.output.resolve(), options.project.resolve()
+    source_db = None
+    if source and (not source.exists() or (source.is_file() and source.suffix.lower() not in {".sql", ".zip", ".xlsx"})):
         raise AnonymizerError("Источник должен быть файлом .sql/.xlsx, ZIP-архивом или папкой CSV/XLSX.")
     if output.exists():
         raise AnonymizerError("Папка результата уже существует. Выберите новую папку.")
-    if output == source or (source.is_dir() and output.is_relative_to(source)):
+    if output == source or (source and source.is_dir() and output.is_relative_to(source)):
         raise AnonymizerError("Результат должен находиться вне папки исходных CSV/XLSX.")
-    if project_path == source or project_path.is_relative_to(output) or (source.is_dir() and project_path.is_relative_to(source)):
+    if project_path == source or project_path.is_relative_to(output) or (source and source.is_dir() and project_path.is_relative_to(source)):
         raise AnonymizerError("Локальный проект с исходными значениями должен храниться отдельно от входа и результата.")
     if project_path.suffix != ".snpanon":
         raise AnonymizerError("Файл проекта должен иметь расширение .snpanon.")
@@ -105,9 +120,9 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
         mapping_path = options.mapping_xlsx.resolve()
         if not options.mapping_overwrite and mapping_path.exists():
             raise AnonymizerError("Файл карты замен уже существует. Выберите другое имя или разрешите замену.")
-        if mapping_path in {project_path, source.resolve()} or (source.is_file() and mapping_path == source.resolve()):
+        if mapping_path in {project_path, source}:
             raise AnonymizerError("Файл карты замен не может совпадать с проектом или исходным файлом: карта содержит исходные значения и пишется поверх живой базы проекта.")
-        if mapping_path == output or mapping_path.is_relative_to(output) or (source.is_dir() and mapping_path.is_relative_to(source)):
+        if mapping_path == output or mapping_path.is_relative_to(output) or (source and source.is_dir() and mapping_path.is_relative_to(source)):
             raise AnonymizerError("Файл карты замен содержит исходные значения и должен находиться вне папки результата и исходных данных.")
     model = Model()
     log = options.log if options.log is not None else RunLog()
@@ -130,7 +145,7 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
         progress_cb(stage_name, amount, message)
 
     log.add("info", "import", "start", "", f"версия {__version__}; отрасль {options.industry}; "
-            f"источник {source.suffix.lower()[1:] if source.is_file() else 'csv/xlsx'}")
+            f"источник {'PostgreSQL' if incoming else source.suffix.lower()[1:] if source.is_file() else 'csv/xlsx'}")
     if options.bypass_model:
         detail = ("Эталон не применяется; идентификаторы и проверки задаёт профиль связности."
                   if options.connectivity_profile else
@@ -175,20 +190,24 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
         with tempfile.TemporaryDirectory(prefix="snp-anonymizer-") as temp, Store(
                 Path(temp) / "spool.sqlite", model, bypass_model=options.bypass_model,
                 input_text_hints=input_text_hints(profile) if options.bypass_model else ()) as store:
-            data_source = source
-            if source.suffix.lower() == ".zip":
-                progress("import", 0, "Распаковка архива")
-                data_source = extract_dataset(source, Path(temp) / "zip", check,
-                                              progress=lambda done: progress("import", 0, f"Распаковка архива: {done:,} байт"))
-            total = data_source.stat().st_size if data_source.is_file() else sum(
-                p.stat().st_size for p in data_source.iterdir() if p.is_file() and p.suffix.lower() in {".csv", ".xlsx"})
-            progress("import", 0, "Чтение и проверка структуры")
-            callback = lambda n: progress("import", min(n / max(total, 1), 1), "Чтение данных")
-            if data_source.is_file() and data_source.suffix.lower() == ".sql":
-                parse_sql(data_source, store, check, options.encoding, callback, skip_error_tables=options.skip_error_tables)
+            if incoming:
+                progress("import", 0, "Подключение к PostgreSQL")
+                source_db = pg_reader.read(incoming, store, check, progress, cancel, options.pg)
             else:
-                parse_tabular(data_source, store, check, options.encoding, options.delimiter, options.csv_schema, callback,
-                          skip_error_tables=options.skip_error_tables)
+                data_source = source
+                if source.suffix.lower() == ".zip":
+                    progress("import", 0, "Распаковка архива")
+                    data_source = extract_dataset(source, Path(temp) / "zip", check,
+                                                  progress=lambda done: progress("import", 0, f"Распаковка архива: {done:,} байт"))
+                total = data_source.stat().st_size if data_source.is_file() else sum(
+                    p.stat().st_size for p in data_source.iterdir() if p.is_file() and p.suffix.lower() in {".csv", ".xlsx"})
+                progress("import", 0, "Чтение и проверка структуры")
+                callback = lambda n: progress("import", min(n / max(total, 1), 1), "Чтение данных")
+                if data_source.is_file() and data_source.suffix.lower() == ".sql":
+                    parse_sql(data_source, store, check, options.encoding, callback, skip_error_tables=options.skip_error_tables)
+                else:
+                    parse_tabular(data_source, store, check, options.encoding, options.delimiter, options.csv_schema, callback,
+                              skip_error_tables=options.skip_error_tables)
             store.finish_import()
             store.flush()
             excluded_schemas = {name[0] for name in store.excluded_tables}
@@ -413,10 +432,15 @@ def run(options: Options, progress=lambda stage, amount, message: None, cancel: 
             published = True
 
         if options.pg:
+            check()
+            if options.confirm_pg and not options.confirm_pg(options.pg, tuple(sorted(t for _, t in pg_tables))):
+                raise Cancelled("Загрузка отменена до очистки таблиц.")
+            check()
             progress("pg", 0, "Загрузка в PostgreSQL")
             pg_load(pg_tables, staging / "dump.sql", options.pg,
                     progress=lambda done: progress("pg", min(done / max(completed, 1), 1), f"Загружено строк: {done:,}"),
-                    check=check, before_commit=publish)
+                    check=check, before_commit=publish,
+                    **({"source_identity": (source_db, incoming.schema)} if incoming else {}))
         else:
             publish()
         success = True

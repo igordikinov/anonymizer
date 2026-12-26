@@ -33,7 +33,7 @@ def query(sql, params=()):
 
 
 def pg_options():
-    return PgOptions(PG["host"], PG["port"], PG["dbname"], PG["user"], "", SCHEMA)
+    return PgOptions(PG["host"], PG["port"], PG["dbname"], PG["user"], os.getenv("PGPASSWORD", ""), SCHEMA)
 
 
 SOURCE = """

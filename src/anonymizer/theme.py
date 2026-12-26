@@ -33,6 +33,44 @@ def _rounded(root, size, radius, fill, border, stroke=1, matte=None,
     return image
 
 
+def _toggle(root, px, selected, state):
+    width, height = px(ds.TOGGLE_WIDTH), px(ds.TOGGLE_HEIGHT)
+    radius = height / 2
+    handle = px(ds.TOGGLE_HANDLE) / 2
+    center = width - radius if selected else radius
+    color = ds.BRAND if selected else ds.TOGGLE_OFF
+    if state == "disabled":
+        color = ds.BRAND_100 if selected else ds.BORDER_TERTIARY
+    elif state in ("pressed", "active"):
+        color = ds.BRAND_ACTIVE if state == "pressed" else ds.BRAND_HOVER
+        if not selected:
+            color = ds.BORDER_NEUTRAL
+    icon = tk.PhotoImage(master=root, width=width, height=height)
+    for y in range(height):
+        dy = y + .5 - radius
+        for x in range(width):
+            dx = max(0, radius - x - .5, x + .5 - width + radius)
+            if dx**2 + dy**2 <= radius**2:
+                knob = (x + .5 - center)**2 + dy**2 <= handle**2
+                icon.put(ds.BG_SURFACE if knob else color, (x, y))
+    return icon
+
+
+def _indicator(root, px, selected, color, disabled=False):
+    size = px(16)
+    fill = ds.BG_DISABLED if disabled else ds.BG_SURFACE
+    if selected:
+        fill = color
+    tile = _rounded(root, size, px(3), fill, color, px(1))
+    if selected:
+        for i in range(size):
+            for j in range(size):
+                x, y = (i + .5) * 16 / size, (j + .5) * 16 / size
+                if (3 <= x <= 7 and abs(y-x-4) < 1.4) or (6 <= x <= 13 and abs(y+x-17) < 1.4):
+                    tile.put(ds.TEXT_ON_BRAND, (i, j))
+    return tile
+
+
 def install(root):
     """Install once per interpreter and retain every PhotoImage on the root."""
     if hasattr(root, "_ds_theme"):
@@ -93,7 +131,11 @@ def install(root):
         ("Heading.TLabel", ds.BG_SURFACE, ds.TEXT_PRIMARY, fonts["heading"]),
     ]:
         style.configure(name, background=bg, foreground=fg, font=font)
-    for name, primary in [("TButton", False), ("Secondary.TButton", False), ("Primary.TButton", True)]:
+    for name in ("TButton", "Secondary.TButton", "Primary.TButton", "Small.TButton", "Icon.TButton"):
+        primary = name == "Primary.TButton"
+        compact = name in ("Small.TButton", "Icon.TButton")
+        height = ds.BUTTON_SM_HEIGHT if compact else ds.CONTROL_HEIGHT
+        inset = ds.SPACE_M if compact else ds.SPACE_L
         default = ds.BRAND if primary else ds.BG_SURFACE
         active = ds.BRAND_HOVER if primary else ds.BG_HOVER
         pressed = ds.BRAND_ACTIVE if primary else ds.BG_PRESSED
@@ -106,12 +148,13 @@ def install(root):
             ("focus", default, ds.TEXT_ON_BRAND if primary else ds.BORDER_BRAND, 3 if primary else 2),
             ("pressed", pressed, pressed if primary else border, 1),
             ("active", active, active if primary else border, 1),
-            ("", default, border, 0 if primary else 1)])
+            ("", default, border, 0 if primary else 1)], height=height)
         style.layout(name, [(image_name, {"sticky": "nswe", "children": [
             ("Button.padding", {"sticky": "nswe", "children": [
                 ("Button.label", {"sticky": "nswe"})]})]})])
         style.configure(name, background=default, foreground=ds.TEXT_ON_BRAND if primary else ds.TEXT_HEADING,
-                        font=fonts["button"], padding=(px(ds.SPACE_L), px(ds.SPACE_XS)), bordercolor=border)
+                        font=fonts["button"], width=0, anchor="center",
+                        padding=(0 if name == "Icon.TButton" else px(inset), 0), bordercolor=border)
         style.map(name, background=[("disabled", ds.BG_DISABLED if primary else ds.BG_SURFACE),
                                     ("pressed", pressed), ("active", active)],
                   foreground=[("disabled", ds.BUTTON_TEXT_DISABLED)],
@@ -131,9 +174,13 @@ def install(root):
         children = [(prefix + ".padding", {"sticky": "nswe", "children": [
             (prefix + ".textarea", {"sticky": "nswe"})]})]
         if prefix == "Combobox":
-            # Keep the native arrow inside the field padding, clear of the
-            # rounded border; its clam rectangle must not cover the corners.
-            children[0][1]["children"].insert(0, ("Combobox.downarrow", {"side": "right", "sticky": "ns"}))
+            arrow = tk.PhotoImage(master=root, width=px(16), height=px(16))
+            for x in range(px(3), px(13)):
+                y = round(px(10) - abs(x - px(8)))
+                arrow.put(ds.TEXT_PRIMARY, to=(x, y, x + 1, y + px(2)))
+            images.append(arrow)
+            style.element_create("DS.Combobox.downarrow", "image", arrow, sticky="")
+            children[0][1]["children"].insert(0, ("DS.Combobox.downarrow", {"side": "right", "sticky": ""}))
         style.layout(name, [(image_name, {"sticky": "nswe", "children": children})])
         style.configure(name, font=field, padding=(px(ds.SPACE_S), px(ds.SPACE_XS)),
                         foreground=ds.TEXT_PRIMARY, fieldbackground=ds.BG_SURFACE,
@@ -168,8 +215,46 @@ def install(root):
               upperbordercolor=indicator_border, lowerbordercolor=indicator_border)
     style.configure("Horizontal.TProgressbar", background=ds.BRAND, troughcolor=ds.BRAND_300,
                     bordercolor=ds.BORDER_TERTIARY, lightcolor=ds.BRAND, darkcolor=ds.BRAND)
-    style.configure("Vertical.TScrollbar", background=ds.BG_CANVAS, troughcolor=ds.BG_SURFACE,
-                    bordercolor=ds.BG_SURFACE, arrowcolor=ds.TEXT_SECONDARY)
+    checks = {}
+    for toggle in (False, True):
+        icons = []
+        for state, color in (("disabled", ds.ACCENT_DISABLED), ("pressed", ds.BRAND_ACTIVE),
+                             ("active", ds.BRAND_HOVER), ("focus", ds.BRAND_ACTIVE), ("", None)):
+            for selected in (True, False):
+                if toggle:
+                    icon = _toggle(root, px, selected, state)
+                else:
+                    icon = _indicator(root, px, selected, color or (ds.BRAND if selected else ds.BORDER_NEUTRAL),
+                                      state == "disabled")
+                images.append(icon)
+                if not toggle and not state:
+                    checks[selected] = icon
+                icons.append(((state + (" selected" if selected else "")).strip(), icon))
+        name = "DS.Toggle.indicator" if toggle else "DS.Checkbutton.indicator"
+        image_states[name] = icons
+        style.element_create(name, "image", icons[-1][1], *icons[:-1], sticky="")
+        if toggle:
+            style.layout("Toggle.TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+                ("Checkbutton.focus", {"sticky": "nswe", "children": [(name, {"sticky": ""})]})]})])
+        else:
+            style.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+                (name, {"side": "left", "sticky": ""}),
+                ("Checkbutton.focus", {"side": "left", "sticky": "nswe", "children": [
+                    ("Checkbutton.label", {"sticky": "nswe"})]})]})])
+    style.configure("Toggle.TCheckbutton", padding=(0, px(5)), focuscolor=ds.BRAND)
+    style.configure("Source.TLabel", background=ds.BG_SURFACE, foreground=ds.TEXT_PRIMARY, font=fonts["button"])
+    style.map("Source.TLabel", foreground=[("disabled", ds.BORDER_NEUTRAL), ("selected", ds.BRAND_ACTIVE)])
+    for orientation in ("Horizontal", "Vertical"):
+        style.configure(orientation + ".TScrollbar", background=ds.ACCENT_DISABLED,
+                        bordercolor=ds.BG_SURFACE, troughcolor=ds.BG_SURFACE,
+                        lightcolor=ds.ACCENT_DISABLED, darkcolor=ds.ACCENT_DISABLED,
+                        arrowcolor=ds.TEXT_PRIMARY, arrowsize=px(14))
+        style.map(orientation + ".TScrollbar", background=[("pressed", ds.BRAND), ("active", ds.BRAND_300)])
+    style.configure("Dialog.TLabel", background=ds.RAIL, foreground=ds.TEXT_ON_BRAND,
+                    font=fonts["heading"], padding=(px(16), px(10)))
+    for kind, color in ds.STATUS_FOREGROUNDS.items():
+        style.configure(kind + ".TLabel", background=ds.STATUS_BACKGROUNDS[kind][0],
+                        foreground=color, font=fonts["button"], padding=(px(12), px(6)))
     root._ds_theme = {"scale": scale, "px": px, "fonts": fonts, "faces": faces,
-                      "images": images, "image_states": image_states, "style": style}
+                      "images": images, "checks": checks, "image_states": image_states, "style": style}
     return root._ds_theme

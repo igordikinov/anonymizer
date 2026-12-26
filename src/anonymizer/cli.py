@@ -1,4 +1,6 @@
 import argparse
+import os
+from .pg_reader import PgSource
 import getpass
 import json
 import sys
@@ -16,6 +18,13 @@ def main(argv=None):
     parser.add_argument("--formats", nargs="+", choices=FORMATS, default=FORMATS,
                         help="Форматы выдачи через пробел. По умолчанию csv dump inserts. Для PostgreSQL нужен dump.")
     parser.add_argument("--input", type=Path, help="SQL/XLSX-файл, ZIP-архив или папка CSV/XLSX")
+    parser.add_argument("--source-pg-host", help="Хост источника PostgreSQL вместо --input")
+    parser.add_argument("--source-pg-port", type=int)
+    parser.add_argument("--source-pg-db")
+    parser.add_argument("--source-pg-user")
+    parser.add_argument("--source-pg-schema", help="Схема версии public_<ID>")
+    parser.add_argument("--source-pg-table", action="append", help="Таблица версии, можно повторять")
+    parser.add_argument("--confirm-pg-replace", action="store_true", help="Подтвердить очистку таблиц получателя при переносе из PostgreSQL")
     parser.add_argument("--output", type=Path, help="Новая папка результата")
     parser.add_argument("--project", type=Path, help="Локальный файл соответствий .snpanon")
     parser.add_argument("--industry", choices=INDUSTRIES, default="food")
@@ -41,7 +50,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.smoke_gui_report and not args.smoke_gui:
         parser.error("--smoke-gui-report требует --smoke-gui")
-    if args.smoke_gui or not args.input:
+    incoming = None
+    if any(v is not None for k, v in vars(args).items() if k.startswith("source_pg_")):
+        if args.input or args.schema or not all((args.source_pg_host, args.source_pg_user,
+                                                args.source_pg_schema, args.source_pg_table)):
+            parser.error("Укажите --source-pg-host, --source-pg-user, --source-pg-schema и --source-pg-table без --input и --schema")
+        if args.pg_host and not args.confirm_pg_replace:
+            parser.error("Для очистки выбранных таблиц получателя укажите --confirm-pg-replace")
+        secret = os.environ.get("SNP_SOURCE_PG_PASSWORD")
+        if secret is None:
+            if not sys.stdin or not sys.stdin.isatty():
+                parser.error("Задайте SNP_SOURCE_PG_PASSWORD для запуска без терминала")
+            secret = getpass.getpass("Пароль PostgreSQL источника: ")
+        incoming = PgSource(args.source_pg_host, args.source_pg_port if args.source_pg_port is not None else 5432,
+                            args.source_pg_db or "Data", args.source_pg_user, secret,
+                            args.source_pg_schema, tuple(args.source_pg_table))
+    if args.smoke_gui or (not args.input and not incoming):
         from .gui import launch
         try:
             launch(smoke=args.smoke_gui, smoke_report=args.smoke_gui_report)
@@ -55,7 +79,7 @@ def main(argv=None):
             return 1
         return 0
     if not args.output or not args.project:
-        parser.error("Для CLI обязательны --input, --output и --project")
+        parser.error("Укажите источник, --output и --project")
     pg = None
     if args.pg_host:
         if "dump" not in args.formats:
@@ -72,7 +96,7 @@ def main(argv=None):
                              "\t" if args.delimiter == "tab" else args.delimiter, tuple(args.schema), args.csv_schema, pg,
                              args.mapping_xlsx, args.mapping_xlsx_overwrite, runlog,
                              args.skip_error_tables, args.bypass_model,
-                             connectivity_profile=args.connectivity_profile, require_integrity=args.require_integrity, formats=tuple(args.formats)))
+                             connectivity_profile=args.connectivity_profile, require_integrity=args.require_integrity, formats=tuple(args.formats), source_pg=incoming))
         if args.log_csv:
             _write_log(runlog, args.log_csv)
         summary = {"tables": report["tables"], "rows": report["rows"], "output": str(args.output)}

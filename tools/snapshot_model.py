@@ -28,9 +28,25 @@ def build(source, target):
     print(f"Snapshot: {len(tables)} tables, model {result['meta']['version']}")
 
 
+def build_titles(source, snapshot):
+    # Keep display metadata independent of the pinned schema and FK snapshot.
+    known = json.loads(snapshot.read_text(encoding="utf-8"))["tables"]
+    names = {}
+    for path in sorted((source / "model/tables").glob("*.yaml")):
+        entry = yaml.safe_load(path.read_bytes())
+        if entry["code"] in known and entry.get("name_ru"):
+            names[entry["code"]] = entry["name_ru"]
+    if not names:
+        raise ValueError("No matching table names")
+    snapshot.with_name("table_titles.json").write_text(
+        json.dumps(names, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(len(names), "table titles")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
+    parser.add_argument("--titles-only", action="store_true")
     args = parser.parse_args()
-    build(args.source, args.target)
+    (build_titles if args.titles_only else build)(args.source, args.target)
