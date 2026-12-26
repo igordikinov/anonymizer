@@ -190,6 +190,7 @@ def test_units_share_codes_and_component_quantity_is_preserved(tmp_path, kind, p
     tables = exported_codes(output)
     a, b, c = [row["uom"] for row in tables["uom"]]
     assert len({a, b, c}) == 3 and not {a, b, c}.intersection({"001", "1", "BOX"})
+    assert all(0 < len(code) <= 5 for code in (a, b, c))
     assert [row["baseuom"] for row in tables["item"]] == [c, a, b]
     assert [row["unit"] for row in tables["orders_p"]] == [b, c, a]
     assert [row["ord_comp_unit"] for row in tables["orders_p"]] == [a, b, c]

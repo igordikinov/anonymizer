@@ -12,7 +12,7 @@ from uuid import UUID
 
 from .errors import AnonymizerError
 from . import canonical
-from .metadata import CODE_GROUPS, SYSTEM
+from .metadata import replacement_length, CODE_GROUPS, SYSTEM
 
 PROFILE_FORMAT = "snp-anonymizer-connectivity-v1"
 COMPILER_VERSION = "1"
@@ -342,8 +342,8 @@ def _encoding(fields, kind):
     length, quantum, capacity = None, "1", None
     positive_capacity, negative_capacity = None, None
     if kind == "TEXT":
-        lengths = [f["length"] for f in fields if f.get("length") is not None]
-        length = min(lengths) if lengths else None
+        lengths = (replacement_length(f) for f in fields)
+        length = min((n for n in lengths if n is not None), default=None)
         if length is not None and length < 1:
             raise ContractError("Недостаточная длина общего домена.", "DOMAIN_CAPACITY_EXHAUSTED")
         if length is not None and length <= 12:

@@ -62,6 +62,10 @@ def quote(name):
     return '"' + name.replace('"', '""') + '"'
 
 
+def replacement_length(field):
+    return field.get("replacement_length", field.get("length"))
+
+
 def sql_type(field):
     kind = field["type"]
     size = field.get("size") or ""

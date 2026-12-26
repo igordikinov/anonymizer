@@ -10,7 +10,7 @@ from collections import OrderedDict
 from decimal import Decimal, localcontext
 
 from .errors import AnonymizerError, Cancelled
-from .metadata import CODE_GROUPS, CODE_ROOTS
+from .metadata import replacement_length, CODE_GROUPS, CODE_ROOTS
 from . import json_data
 from . import canonical
 
@@ -205,7 +205,7 @@ class Project:
         if domain.get("length") and len(candidate) > domain["length"]:
             if domain.get("required_prefix"):
                 raise ContractError("Код ресурса с обязательным префиксом не помещается в поле.", "DOMAIN_CAPACITY_EXHAUSTED")
-            candidate = base36(ordinal - 1)
+            candidate = compact_code(ordinal - 1, domain["prefix"], domain["length"])
         self._validate_domain_code(domain, candidate)
         return candidate
 
@@ -400,7 +400,7 @@ class Project:
             value = (f"{text_prefix}_{ordinal:06d}" if text_prefix is not None else
                      self.label(label, ordinal) if label else PREFIX.get(root, "A") + f"{ordinal:06d}")
             if length and len(value) > length:
-                value = base36(ordinal % space if space else ordinal)
+                value = compact_code(ordinal % space if space else ordinal, text_prefix, length)
                 if len(value) > length:
                     break
             if value != original and not self.db.execute("SELECT 1 FROM mapping WHERE domain=? AND new=?", (domain, value)).fetchone():
@@ -433,6 +433,14 @@ class Project:
         self.db.close()
 
 
+def compact_code(n, prefix, length):
+    # Keep a recognizable prefix when it fits. The separator prevents
+    # collisions with bare base36 codes as the counter grows.
+    suffix = base36(n)
+    room = length - len(suffix) - 1
+    return f"{prefix[:room]}_{suffix}" if prefix and room > 0 else suffix
+
+
 def base36(n):
     chars, result = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", ""
     while n:
@@ -452,7 +460,7 @@ class Transformer:
             for (schema, table), data in store.tables.items():
                 for field in data["fields"]:
                     group = CODE_GROUPS.get(field["name"].casefold())
-                    length = field.get("length")
+                    length = replacement_length(field)
                     if group and field["type"] == "TEXT" and length:
                         key = schema, group
                         self.code_lengths[key] = min(length, self.code_lengths.get(key, length))
@@ -512,7 +520,7 @@ class Transformer:
             elif self.store and self.store.bypass_model:
                 domain = f"generic:{schema}:{table}.{col}"
                 group = CODE_GROUPS.get(col.casefold())
-                length = field.get("length")
+                length = replacement_length(field)
                 if group and rule != "json":
                     # Reuse the master table's existing dictionary, never mix
                     # text keys (including leading zeros) with physical IDs.
@@ -547,11 +555,11 @@ class Transformer:
                 elif col in DESCRIPTIONS and bycol.get(DESCRIPTIONS[col][1]):
                     entity, key = DESCRIPTIONS[col]
                     origin = bycol[key]
-                    value = self.project.pseudonym(f"{schema}:descr:{entity}", origin, field.get("length"), label=entity)
+                    value = self.project.pseudonym(f"{schema}:descr:{entity}", origin, replacement_length(field), label=entity)
                 else:
                     is_key = bool(field.get("keys")) or root != (table, col) or root in PREFIX
                     label = None if is_key else ("brand" if "brand" in col else "category" if "category" in col else "planner" if "planner" in col else "address" if "address" in col else "supplier" if "supplier" in col else "text")
-                    length = field.get("length")
+                    length = replacement_length(field)
                     if root == CODE_ROOTS.get(rcolumn):
                         limit = self.code_lengths.get((rschema, rcolumn))
                         if limit:

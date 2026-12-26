@@ -88,7 +88,7 @@ class Store:
         if self.bypass_model:
             self._reserve_input_metadata(name, fields)
         try:
-            effective_fields = [self._input_field(f) if self.bypass_model else self.model.enrich(name[1], f) for f in fields]
+            effective_fields = [self._effective_field(name[1], f) for f in fields]
         except BaseException:
             self._release_input_metadata(name)
             raise
@@ -215,6 +215,19 @@ class Store:
         self._input_metadata_used += cost - previous
         self._input_metadata_costs[name] = cost
 
+    def _effective_field(self, table, field):
+        result = self._input_field(field) if self.bypass_model else self.model.enrich(table, field)
+        result.pop("replacement_length", None)  # Never trust a limit supplied by a manifest.
+        # Keep the physical length for source validation and export. Only
+        # generated text must also fit the corresponding snapshot column.
+        if result["type"] == "TEXT" and result["name"] not in SYSTEM:
+            known = self.model.field(table.casefold(), result["name"].casefold())
+            if known and known["type"] == "TEXT" and str(known.get("size")).isdigit():
+                limit = int(known["size"])
+                if limit and (not result.get("length") or limit < result["length"]):
+                    result["replacement_length"] = limit
+        return result
+
     @staticmethod
     def _input_field(field):
         # A manifest may contain arbitrary nested attributes. Retain only the
@@ -283,7 +296,7 @@ class Store:
         table = self.tables[name]
         fields = state.fields()
         self._reserve_input_metadata(name, fields)
-        table["fields"] = [self._input_field(field) for field in fields]
+        table["fields"] = [self._effective_field(name[1], field) for field in fields]
         self.record_declarations(name, fields)
         # These columns contain only NULL, not even an explicit empty TEXT.
         # Keep their type unknown (TEXT), but allow readable empty CSV cells

@@ -483,3 +483,45 @@ def test_generic_failed_tombstone_reservation_is_atomic(tmp_path, monkeypatch):
         assert store._input_metadata_used == original_cost
         assert name in store.tables and name in store._input_inference
         assert not store._dropped_names and not store.dropped_tables
+
+
+def test_bypass_inferred_lengths_limit_replacements_and_shared_codes(tmp_path):
+    source = csv_source(tmp_path, "custom", [["unit"], ["SYNTHETIC"]])
+    csv_source(tmp_path, "item", [["baseuom", "prodtype", "extra"], ["SYNTHETIC", "LONG_TYPE", "OTHER"]])
+    with Store(tmp_path / "read.sqlite", Model(), bypass_model=True) as store:
+        parse_csv(source, store, delimiter=",")
+        store.finish_import()
+        fields = store.tables[("public", "item")]["fields"]
+        assert all(f["sql_type"] == "text" and not f["fk"] and not f["keys"] for f in fields)
+        project = Project(tmp_path / "private.snpanon", "food")
+        try:
+            transformer = Transformer(store.model, project, store)
+            custom = store.tables[("public", "custom")]["fields"]
+            unit, = transformer.transform("public", "custom", custom, ["SYNTHETIC"])
+            base, kind, extra = transformer.transform("public", "item", fields, ["SYNTHETIC", "LONG_TYPE", "OTHER"])
+            assert base == unit and 0 < len(base) <= 5
+            assert 0 < len(kind) <= 4
+            assert extra.startswith("extra_")
+        finally:
+            project.finish(False)
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+def test_manifest_cannot_override_replacement_length(tmp_path, bypass):
+    with Store(tmp_path / "read.sqlite", Model(), bypass_model=bypass) as store:
+        name = ("public", "item")
+        store.define(name, [{"name": "baseuom", "sql_type": "varchar(5)", "replacement_length": 99}])
+        field, = store.tables[name]["fields"]
+        assert field["length"] == 5 and "replacement_length" not in field
+
+
+def test_bypass_sql_uses_stricter_length_without_changing_ddl(tmp_path):
+    source = tmp_path / "source.sql"
+    source.write_text("CREATE TABLE public.loc(loccountry varchar(30), locregion varchar(2), extra text);",
+                      encoding="utf-8")
+    with Store(tmp_path / "read.sqlite", Model(), bypass_model=True) as store:
+        parse_sql(source, store)
+        wide, narrow, extra = store.tables[("public", "loc")]["fields"]
+        assert wide["length"] == 30 and wide["replacement_length"] == 10
+        assert narrow["length"] == 2 and "replacement_length" not in narrow
+        assert "replacement_length" not in extra
